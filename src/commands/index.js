@@ -1,0 +1,25 @@
+import * as setup from './setup.js';
+import * as raid from './raid.js';
+import * as timer from './timer.js';
+import * as sos from './sos.js';
+import * as clan from './clan.js';
+import * as party from './party.js';
+import * as guerra from './guerra.js';
+import * as guida from './guida.js';
+import * as stato from './stato.js';
+import * as aiuto from './aiuto.js';
+
+export const commands = [
+  setup,
+  raid,
+  timer,
+  sos,
+  clan,
+  party,
+  guerra,
+  guida,
+  stato,
+  aiuto,
+];
+
+export const commandsByName = new Map(commands.map((cmd) => [cmd.data.name, cmd]));

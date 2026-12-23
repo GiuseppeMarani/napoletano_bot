@@ -1,0 +1,20 @@
+services:
+  napl-bot:
+    build: .
+    container_name: napl-robrun-bot
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      TZ: Europe/Rome
+      DB_PATH: /app/data/napl-bot.sqlite
+    volumes:
+      - napl_data:/app/data
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  napl_data:

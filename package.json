@@ -1,0 +1,27 @@
+{
+  "name": "napl-robrun-bot",
+  "version": "1.0.0",
+  "description": "Bot Discord del clan NAPL per ROB RUN (Kefir): calcolatore raid, timer wipe e Sit-Down, SOS base, roster guerre 3v3/6v6/12v12, guide e patch notes Steam.",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "start": "node src/index.js",
+    "deploy": "node src/deploy-commands.js",
+    "test": "node --test test/*.test.js"
+  },
+  "keywords": [
+    "discord",
+    "discord-bot",
+    "robrun",
+    "kefir",
+    "napl"
+  ],
+  "license": "MIT",
+  "dependencies": {
+    "discord.js": "^14.29.0",
+    "dotenv": "^18.0.10"
+  }
+}

@@ -1,0 +1,96 @@
+import { Client, Events, GatewayIntentBits, MessageFlags } from 'discord.js';
+import { config } from './config.js';
+import { commandsByName } from './commands/index.js';
+import { createDatabase } from './db/database.js';
+import { handleButtonInteraction } from './interactions/buttons.js';
+import { startScheduler } from './services/scheduler.js';
+
+if (!config.discordToken) {
+  console.error('❌ DISCORD_TOKEN non configurato. Copia .env.example in .env e inserisci il token del bot.');
+  process.exit(1);
+}
+
+const db = createDatabase(config.dbPath);
+
+const client = new Client({
+  intents: [GatewayIntentBits.Guilds],
+});
+
+let stopScheduler = null;
+
+client.once(Events.ClientReady, (readyClient) => {
+  console.log(`✅ Bot NAPL online come ${readyClient.user.tag} su ${readyClient.guilds.cache.size} server.`);
+  stopScheduler = startScheduler(client, db, config);
+});
+
+client.on(Events.InteractionCreate, async (interaction) => {
+  try {
+    if (interaction.isChatInputCommand()) {
+      const command = commandsByName.get(interaction.commandName);
+      if (!command) {
+        await interaction.reply({ content: 'Comando non riconosciuto.', flags: MessageFlags.Ephemeral });
+        return;
+      }
+      if (!interaction.inGuild()) {
+        await interaction.reply({
+          content: 'Questo bot funziona solo all\'interno di un server Discord.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await command.execute(interaction, { db, config });
+      return;
+    }
+
+    if (interaction.isButton()) {
+      if (!interaction.inGuild()) {
+        await interaction.reply({
+          content: 'Questa azione è disponibile solo dentro un server Discord.',
+          flags: MessageFlags.Ephemeral,
+        });
+        return;
+      }
+      await handleButtonInteraction(interaction, db);
+    }
+  } catch (err) {
+    console.error('[interaction] Errore:', err);
+    const errorPayload = {
+      content: '❌ Si è verificato un errore durante l\'esecuzione del comando. Riprova tra poco.',
+      flags: MessageFlags.Ephemeral,
+    };
+    try {
+      if (interaction.replied || interaction.deferred) {
+        await interaction.followUp(errorPayload);
+      } else {
+        await interaction.reply(errorPayload);
+      }
+    } catch {
+      // Ignore secondary reply failures (e.g. expired interaction token)
+    }
+  }
+});
+
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`\n🛑 Ricevuto ${signal}, arresto ordinato in corso...`);
+  try {
+    stopScheduler?.();
+    await client.destroy();
+    db.close();
+  } catch (err) {
+    console.error('Errore durante lo shutdown:', err);
+  } finally {
+    process.exit(0);
+  }
+}
+
+process.on('SIGINT', () => void shutdown('SIGINT'));
+process.on('SIGTERM', () => void shutdown('SIGTERM'));
+
+client.login(config.discordToken).catch((err) => {
+  console.error('❌ Login Discord fallito:', err);
+  db.close();
+  process.exit(1);
+});

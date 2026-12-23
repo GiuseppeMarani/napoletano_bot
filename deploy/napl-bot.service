@@ -1,0 +1,17 @@
+[Unit]
+Description=NAPL Clan ROB RUN Discord Bot
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_LINUX_USER
+WorkingDirectory=/opt/napl-robrun-bot
+ExecStart=/usr/bin/env node src/index.js
+Restart=always
+RestartSec=5
+Environment=NODE_ENV=production
+Environment=TZ=Europe/Rome
+
+[Install]
+WantedBy=multi-user.target
