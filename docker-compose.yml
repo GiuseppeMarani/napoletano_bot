@@ -1,7 +1,7 @@
 services:
   napl-bot:
     build: .
-    container_name: napl-robrun-bot
+    container_name: napoletano_bot
     restart: unless-stopped
     env_file:
       - .env

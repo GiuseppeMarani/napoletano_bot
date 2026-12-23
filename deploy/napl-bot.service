@@ -6,7 +6,7 @@ Wants=network-online.target
 [Service]
 Type=simple
 User=YOUR_LINUX_USER
-WorkingDirectory=/opt/napl-robrun-bot
+WorkingDirectory=/opt/napoletano_bot
 ExecStart=/usr/bin/env node src/index.js
 Restart=always
 RestartSec=5

@@ -70,27 +70,46 @@ Come admin del server esegui:
 
 ## 📦 Caricare la Repository su GitHub e Avviare su VPS
 
-Il progetto è già inizializzato come repository Git sul branch `main` (con `.env`, `node_modules/` e database SQLite esclusi dal commit tramite `.gitignore`).
+Il progetto è già inizializzato come repository Git sul branch `main` (con `.env`, `node_modules/` e `/data` esclusi dal commit tramite `.gitignore`).
 
 ### 1. Carica la repository su GitHub
-1. Vai su [github.com/new](https://github.com/new) e crea una nuova repository vuota (consigliata **Privata**), senza README/.gitignore.
+1. Vai su [github.com/new](https://github.com/new) e crea una nuova repository vuota chiamata **`napoletano_bot`** (consigliata **Privata**), senza README/.gitignore.
 2. Nel terminale dentro questa cartella esegui:
-   ```bash
-   git remote add origin https://github.com/TUO_UTENTE/napl-robrun-bot.git
+   ```powershell
+   git remote add origin https://github.com/TUO_UTENTE/napoletano_bot.git
    git push -u origin main
    ```
 
-### 2. Clona e configura sulla VPS Linux
-Connettiti via SSH alla VPS e lancia:
+### 2. Avvio 24/7 su VPS Windows (PowerShell + PM2)
+Connettiti via Desktop Remoto (`mstsc`), installa **Node.js 24 LTS** e **Git for Windows**, poi apri PowerShell come Amministratore:
+```powershell
+mkdir C:\Bots
+cd C:\Bots
+git clone https://github.com/TUO_UTENTE/napoletano_bot.git
+cd C:\Bots\napoletano_bot
+Copy-Item .env.example .env
+notepad .env
+```
+Inserisci `DISCORD_TOKEN`, `DISCORD_CLIENT_ID` e `DISCORD_GUILD_ID`, salva e chiudi. Poi esegui:
+```powershell
+npm ci --omit=dev
+npm run deploy
+npm install -g pm2
+pm2 start ecosystem.config.cjs
+pm2 save
+npm install -g pm2-windows-startup
+pm2-startup install
+```
+Comandi utili su Windows: `pm2 status`, `pm2 logs napoletano_bot`, `pm2 restart napoletano_bot`.
+
+### 3. Avvio 24/7 su VPS Linux (opzionale)
+Connettiti via SSH e clona la repository:
 ```bash
-git clone https://github.com/TUO_UTENTE/napl-robrun-bot.git
-cd napl-robrun-bot
+git clone https://github.com/TUO_UTENTE/napoletano_bot.git
+cd napoletano_bot
 cp .env.example .env
 nano .env
 ```
-Inserisci `DISCORD_TOKEN`, `DISCORD_CLIENT_ID` e `DISCORD_GUILD_ID`, poi salva (`Ctrl+O`, `Invio`, `Ctrl+X`).
-
-### 3. Avvio 24/7 sulla VPS (scegli un'opzione)
 
 #### Opzione A (Consigliata): Docker Compose
 Non richiede Node.js installato sulla VPS e mantiene i dati SQLite nel volume persistente `napl_data`:
@@ -112,7 +131,7 @@ pm2 startup
 ```
 
 #### Opzione C: `systemd`
-Modifica `YOUR_LINUX_USER` e il percorso `/opt/napl-robrun-bot` nel file [deploy/napl-bot.service](deploy/napl-bot.service), poi:
+Modifica `YOUR_LINUX_USER` e il percorso `/opt/napoletano_bot` nel file [deploy/napl-bot.service](deploy/napl-bot.service), poi:
 ```bash
 sudo cp deploy/napl-bot.service /etc/systemd/system/napl-bot.service
 sudo systemctl daemon-reload
@@ -121,15 +140,23 @@ sudo journalctl -u napl-bot -f
 ```
 
 ### 4. Aggiornare il bot sulla VPS in futuro
-- **Con Docker Compose:**
+- **VPS Windows (PM2):**
+  ```powershell
+  cd C:\Bots\napoletano_bot
+  git pull
+  npm ci --omit=dev
+  npm run deploy
+  pm2 restart napoletano_bot
+  ```
+- **VPS Linux (Docker Compose):**
   ```bash
   git pull && docker compose build && docker compose up -d
   ```
-- **Con PM2:**
+- **VPS Linux (PM2):**
   ```bash
-  git pull && npm ci --omit=dev && npm run deploy && pm2 restart napl-robrun-bot
+  git pull && npm ci --omit=dev && npm run deploy && pm2 restart napoletano_bot
   ```
-- **Con `systemd`:**
+- **VPS Linux (`systemd`):**
   ```bash
   git pull && npm ci --omit=dev && npm run deploy && sudo systemctl restart napl-bot
   ```

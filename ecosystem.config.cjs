@@ -1,7 +1,7 @@
 module.exports = {
   apps: [
     {
-      name: 'napl-robrun-bot',
+      name: 'napoletano_bot',
       script: 'src/index.js',
       instances: 1,
       autorestart: true,
