@@ -343,17 +343,21 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
     };
   }
 
-  // 3. Heists (concise headline-first speech)
-  if (/(rapina banca|looty bay bank|\bbank\b|banca)/.test(q) && !/(conto|ricicl|tass)/.test(q)) {
+function isSpecificItemLookup(q) {
+  return /\b(?:dove\s+(?:trovo|posso\s+trovare|si\s+trova|prendo|si\s+prende)|come\s+(?:ottenere|prendere|trovare|si\s+prende|si\s+ottiene|si\s+trova|avere|craftare|comprare)|quanto\s+costa|prezzo|baratto)\b/.test(q);
+}
+
+  // 3. Heists (concise headline-first speech) — never hijack specific item lookups
+  if (/(rapina banca|looty bay bank|\bbank\b|banca)/.test(q) && !/(conto|ricicl|tass|id card|keycard|tessera|scheda|access card|cash bag|drill|trapano)/.test(q)) {
     return buildHeistResult(HEISTS.bank, isNapl);
   }
-  if (/(grand hotel|hotel|buletti|jammer)/.test(q)) {
+  if (/(grand hotel|hotel|buletti)/.test(q) && !isSpecificItemLookup(q)) {
     return buildHeistResult(HEISTS.grand_hotel, isNapl);
   }
-  if (/(art gallery|galleria|glass cutter|teche)/.test(q)) {
+  if (/(art gallery|galleria|teche)/.test(q) && !isSpecificItemLookup(q)) {
     return buildHeistResult(HEISTS.art_gallery, isNapl);
   }
-  if (/(gioielleri|negozi|lockpick)/.test(q)) {
+  if (/(gioielleri|negozi)/.test(q) && !isSpecificItemLookup(q)) {
     return buildHeistResult(HEISTS.jewelry, isNapl);
   }
 

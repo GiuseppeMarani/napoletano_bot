@@ -824,6 +824,18 @@ test('anti-hallucination & latency: Kefir ROB RUN source filter, game query gate
     text: 'Completely unrelated page with no keywords.',
   }), false);
 
+  // Item lookups must route to verified web item research (never hijacked by heist overviews)
+  assert.equal(matchLocalKnowledge('dove trovo il glass cutter?'), null);
+  assert.equal(matchLocalKnowledge('come ottenere il jammer?'), null);
+  assert.equal(matchLocalKnowledge('dove trovo il lockpick?'), null);
+  assert.equal(matchLocalKnowledge('dove trovo la bank id card?'), null);
+
+  // Crowd-correction UI noise must be stripped from robrundatabase.com pages
+  const cleanedDb = stripHtml('<main><p>Fence value $5,000.</p><p>COMMUNITY CORRECTIONS Report inaccurate data Help us improve this reference. No confirmed way to obtain Decoder yet. Know where to find Decoder ? Share the location for review.</p></main>');
+  assert.ok(cleanedDb.includes('Fence value $5,000'));
+  assert.equal(cleanedDb.includes('No confirmed way to obtain'), false);
+  assert.equal(cleanedDb.includes('COMMUNITY CORRECTIONS'), false);
+
   // Game query gate blocks ungrounded LLM memory on ROB RUN questions
   assert.equal(isRobRunGameQuery('quanto costa il mini drill?'), true);
   assert.equal(isRobRunGameQuery('come funziona il grow room su rob run?'), true);

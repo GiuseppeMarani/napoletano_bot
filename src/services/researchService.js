@@ -28,10 +28,18 @@ const STOP_WORDS = new Set([
   'dimmi', 'rob', 'run', 'robrun', 'kefir', 'gioco', 'the', 'and', 'for', 'with', 'how',
   'what', 'where', 'when', 'does', 'can', 'from', 'that', 'this', 'your', 'about', 'guide',
   'wiki', 'info', 'game', 'into', 'are', 'you', 'will', 'all', 'its', 'more', 'best',
+  'il', 'la', 'lo', 'le', 'li', 'un', 'al', 'ai', 'si', 'ci', 'ne', 'mi', 'ti',
+  'posso', 'prendo', 'prendere', 'prendono', 'ottenere', 'ottengo', 'trova', 'trovano',
+  'funzionano', 'compra', 'comprare', 'costa', 'costano', 'faccio', 'usa', 'usare',
+]);
+
+const GENERIC_SLUG_WORDS = new Set([
+  'room', 'key', 'box', 'bag', 'gun', 'car', 'plan', 'part',
+  'item', 'items', 'guide', 'guides', 'card', 'bank', 'base', 'cash', 'raid',
 ]);
 
 const IT_TO_EN_SYNONYMS = {
-  banca: ['bank', 'vault', 'drill'],
+  banca: ['bank', 'vault'],
   caveau: ['vault', 'bank'],
   rapina: ['heist', 'robbery', 'bank'],
   rapine: ['heist', 'robbery'],
@@ -62,9 +70,13 @@ const IT_TO_EN_SYNONYMS = {
   poliziotti: ['police', 'cop'],
   tangente: ['bribe', 'arrest'],
   ricercato: ['wanted'],
-  fusibile: ['fuse'],
-  fusibili: ['fuse'],
-  decoder: ['decoder', 'raid'],
+  fusibile: ['fuse', 'electronic'],
+  fusibili: ['fuse', 'electronic'],
+  decoder: ['decoder'],
+  lockpick: ['lockpick'],
+  jammer: ['jammer'],
+  tagliavetro: ['glass', 'cutter'],
+  grow: ['grow'],
   base: ['base', 'plot', 'house', 'building'],
   basi: ['base', 'plot', 'building'],
   casa: ['house', 'small-house', 'mansion'],
@@ -202,6 +214,14 @@ export function stripHtml(html) {
     .replace(/&#8211;/g, '-')
     .replace(/&nbsp;/g, ' ')
     .replace(/\b(?:Save item|Research tree|Copy link|Report issue|Skip to content|Find a tool or item)\b/gi, ' ')
+    .replace(/\bCOMMUNITY CORRECTIONS\b/gi, ' ')
+    .replace(/\bReport (?:inaccurate data|a location)\b/gi, ' ')
+    .replace(/\bHelp us improve this reference\.?/gi, ' ')
+    .replace(/\bKnow where to find [^?]+\?/gi, ' ')
+    .replace(/\bShare the location for review\.?/gi, ' ')
+    .replace(/\bNo confirmed way to obtain [^.]+\.?/gi, ' ')
+    .replace(/\bRecently viewed\b/gi, ' ')
+    .replace(/Show on map\s*↗?/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -216,7 +236,12 @@ function extractBestSnippet(text, tokens, maxLen = 420) {
   if (!clean) return '';
   if (clean.length <= maxLen) return clean;
 
-  const sentences = clean.split(/(?<=[.!?])\s+/).filter((s) => s.length >= 25 && s.length <= 320);
+  // Structured item/stat cards (robrun.info & robrundatabase.com) often omit periods; preserve the exact header facts!
+  if (/^(?:How to get\b|(?:Common|Uncommon|Rare|Epic|Legendary|Exotic)\b)/i.test(clean) || /\b(?:Buy price|Fence value|Barter recipe)\s*\$/i.test(clean.slice(0, 360))) {
+    return clean.slice(0, maxLen).trim();
+  }
+
+  const sentences = clean.split(/(?<=[.!?])\s+/).filter((s) => s.length >= 25 && s.length <= 420);
   if (sentences.length === 0) return `${clean.slice(0, maxLen - 1)}…`;
 
   const scored = sentences.map((sentence, idx) => {
@@ -299,50 +324,83 @@ async function fetchCachedPage(url) {
   return entry;
 }
 
-function pickBestSitemapUrl(entries, tokens) {
-  let best = null;
-  let bestScore = 0;
+function pickTopSitemapUrls(entries, tokens, { preferItems = false, maxUrls = 1 } = {}) {
+  const scored = [];
   for (const entry of entries) {
     let score = 0;
+    const matchedTokens = [];
     for (const tok of tokens) {
       if (entry.slugWords.has(tok)) {
         score += tok.length >= 4 ? 5 : 3;
+        matchedTokens.push(tok);
       } else if (tok.length >= 4 && entry.slug.includes(tok)) {
         score += 2;
+        matchedTokens.push(tok);
       }
     }
-    if (score > 0 && /\/(items?|guides?|mechanics?|heists|weapons|shipments|maps|jail|loot)/.test(entry.url)) {
+    if (score === 0) continue;
+    // Reject single-generic-word false hits (e.g. "grow room" -> "room_key_1")
+    if (tokens.length >= 2 && matchedTokens.length === 1 && GENERIC_SLUG_WORDS.has(matchedTokens[0])) {
+      continue;
+    }
+    const isItemPath = /\/items?(?:\/|$)/i.test(entry.url);
+    if (preferItems && isItemPath) {
+      score += 4;
+    } else if (/\/(items?|guides?|mechanics?|heists|weapons|shipments|maps|jail|loot)/.test(entry.url)) {
       score += 1;
     }
-    if (score > bestScore) {
-      bestScore = score;
-      best = entry.url;
+    if (score >= 5) {
+      scored.push({ url: entry.url, score });
     }
   }
-  return bestScore >= 5 ? { url: best, score: bestScore } : null;
+  scored.sort((a, b) => b.score - a.score || a.url.localeCompare(b.url));
+  return scored.slice(0, maxUrls);
 }
 
-async function searchSitemapSource(domain, sitemapUrl, tokens, pathPrefix = '') {
+async function searchSitemapSource(domain, sitemapUrl, tokens, pathPrefix = '', { preferItems = false, maxPages = 1 } = {}) {
   const entries = await fetchCachedSitemap(sitemapUrl, pathPrefix);
-  const picked = pickBestSitemapUrl(entries, tokens);
-  if (!picked) return null;
+  const pickedList = pickTopSitemapUrls(entries, tokens, { preferItems, maxUrls: maxPages });
+  if (pickedList.length === 0) return null;
 
-  const page = await fetchCachedPage(picked.url);
-  if (!page || !page.body) return null;
-  const title = page.title || domain;
-  const snippet = extractBestSnippet(page.body, tokens, 520);
-  if (!snippet) return null;
+  const pages = await Promise.all(
+    pickedList.map(async (picked) => {
+      const page = await fetchCachedPage(picked.url);
+      if (!page || !page.body) return null;
+      const title = page.title || domain;
+      const snippet = extractBestSnippet(page.body, tokens, maxPages > 1 ? 300 : 520);
+      if (!snippet) return null;
+      if (!verifyKefirRobRunSource({ domain, url: picked.url, title, text: `${page.body.slice(0, 600)} ${snippet}` })) {
+        return null;
+      }
+      return { url: picked.url, title, snippet, score: picked.score };
+    }),
+  );
 
-  if (!verifyKefirRobRunSource({ domain, url: picked.url, title, text: `${page.body.slice(0, 600)} ${snippet}` })) {
-    return null;
+  const valid = pages.filter(Boolean);
+  if (valid.length === 0) return null;
+
+  if (valid.length === 1) {
+    return {
+      domain,
+      title: valid[0].title,
+      url: valid[0].url,
+      snippet: valid[0].snippet,
+      score: valid[0].score,
+    };
   }
 
+  const combinedSnippet = valid
+    .map((p) => {
+      const tierSlug = p.url.replace(/\/+$/, '').split('/').pop();
+      return `[${tierSlug}] ${p.snippet}`;
+    })
+    .join(' | ');
   return {
     domain,
-    title,
-    url: picked.url,
-    snippet,
-    score: picked.score,
+    title: valid[0].title,
+    url: valid[0].url,
+    snippet: combinedSnippet.slice(0, 680),
+    score: valid[0].score,
   };
 }
 
@@ -590,9 +648,12 @@ export async function translateToItalian(text) {
   return clean;
 }
 
-export function detectItemFollowUp(text) {
+export function detectItemFollowUp(text, excludeQuery = '') {
   const norm = normalizeText(text);
+  const exclNorm = normalizeText(excludeQuery);
   for (const item of ITEM_FOLLOWUPS) {
+    // Never offer a follow-up about the exact item the user already asked for
+    if (exclNorm && item.keys.some((k) => exclNorm.includes(k))) continue;
     if (item.keys.some((k) => norm.includes(k))) {
       return {
         prompt: item.prompt,
@@ -653,10 +714,17 @@ export function formatStepsForSpeech(italianText, followUpPrompt = null) {
     body = sentences[0] ?? cleaned;
   }
 
-  if (body.length > 220) {
-    const cut = body.slice(0, 220);
-    const sp = cut.lastIndexOf(' ');
-    body = `${(sp > 60 ? cut.slice(0, sp) : cut).trim()}.`;
+  if (body.length > 290) {
+    const cut = body.slice(0, 290);
+    const lastSent = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('! '));
+    if (lastSent > 80) {
+      body = cut.slice(0, lastSent + 1).trim();
+    } else {
+      const sp = cut.lastIndexOf(' ');
+      let trimmed = (sp > 60 ? cut.slice(0, sp) : cut).trim();
+      trimmed = trimmed.replace(/\s+(?:al|all|di|del|della|dello|degli|delle|con|per|in|nel|nella|su|sul|sulla|da|dal|a|e|o|un|una|il|la|lo)$/i, '').trim();
+      body = `${trimmed}.`;
+    }
   }
 
   const finalPrompt = trailingQuestion || followUpPrompt;
@@ -774,9 +842,17 @@ export async function researchRobRunTopic(query, { config, styleName = 'napoleta
     return crossReferenceFindings(query, []);
   }
 
+  const preferItems = /\b(?:dove\s+(?:trovo|posso\s+trovare|si\s+trova|prendo|si\s+prende)|come\s+(?:ottenere|prendere|trovare|si\s+prende|si\s+ottiene|si\s+trova|avere|craftare|comprare)|quanto\s+costa|prezzo|valore|baratto|barter|ricerca)\b/i.test(query);
+
   const settled = await Promise.allSettled([
-    searchSitemapSource('robrun.info', 'https://robrun.info/sitemap.xml', tokens, '/en/'),
-    searchSitemapSource('robrundatabase.com', 'https://robrundatabase.com/sitemap.xml', tokens, ''),
+    searchSitemapSource('robrun.info', 'https://robrun.info/sitemap.xml', tokens, '/en/', {
+      preferItems,
+      maxPages: preferItems ? 2 : 1,
+    }),
+    searchSitemapSource('robrundatabase.com', 'https://robrundatabase.com/sitemap.xml', tokens, '', {
+      preferItems,
+      maxPages: 1,
+    }),
     searchSteamNews(config.steamAppId, tokens),
   ]);
 
@@ -786,19 +862,18 @@ export async function researchRobRunTopic(query, { config, styleName = 'napoleta
 
   const crossRef = crossReferenceFindings(query, findings);
   const llmSummary = await synthesizeWithLlm(query, crossRef, styleName, config, recentContext, replyInNeapolitan);
-  const combinedSourceText = crossRef.sources.map((s) => `${s.title} ${s.snippet}`).join(' ');
   const llmQuestion = llmSummary ? extractTrailingQuestion(llmSummary) : null;
 
   let followUp = null;
   if (llmQuestion) {
-    const cannedFromQuestion = detectItemFollowUp(llmQuestion);
+    const cannedFromQuestion = detectItemFollowUp(llmQuestion, query);
     if (cannedFromQuestion) {
       followUp = { ...cannedFromQuestion, mode: 'canned', prompt: llmQuestion, topicQuery: query };
     } else {
       followUp = { mode: 'open', prompt: llmQuestion, topicQuery: query };
     }
-  } else {
-    const cannedFromText = detectItemFollowUp(`${llmSummary || ''} ${combinedSourceText}`);
+  } else if (llmSummary) {
+    const cannedFromText = detectItemFollowUp(llmSummary, query);
     if (cannedFromText) {
       followUp = { ...cannedFromText, mode: 'canned', topicQuery: query };
     }
