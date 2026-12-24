@@ -1,6 +1,6 @@
-import { normalizeVoiceCommand } from './voiceActions.js';
+import { normalizeVoiceCommand, parseChannelDest } from './voiceActions.js';
 
-const ACTION_SIGNAL_REGEX = /\b(?:spost\w*|porta\w*|raggiung\w*|metti\w*|togli\w*|leva\w*|dai|assegna\w*|ruol[oi]|canal[ei]|stanz[ae]|vocale|privato|dm|scrivi\w*|manda\w*|avvisa\w*|dici|di\s+a|chiedi\w*|chiudi\w*|blocca\w*|apri\w*|riapri\w*|sblocca\w*|stealth|silenzio|zitto|muto|parla\w*|voce|lento|veloce|rallent\w*|acceler\w*|traduci\w*|inglese|spagnolo|francese|tedesco|russo|portoghese|magazzino|scorte|sbloccato|lenny|ricordati|ricordami|timer|sorteggia\w*|scegli\w*|estrai\w*|testa\s+o\s+croce|dado|tira\w*|lancia\w*|quiz|classifica|domanda|perso|riassumi\w*|briefing|verbale|registra\w*|ferma\w*|termina\w*|avvia\w*|inizia\w*|avvistato|avvistati|nemici|debrief|lezione|errore|arbitro|decidi|litig\w*|imita\w*|come\s+farebbe|perla|tormentone|mappa|pin|segna\w*|mostra\w*|sos|allarme|succede|stanno\s+facendo|sotto|sopra|raduna\w*|riunisci\w*|stuta|appiccia|abbasc|ncopp|ngopp|dicc\w*|ricc\w*|miett\w*|famm\w*|messaggio|chat|base|clan|quanti|quante|chi\s+ha|chi\s+fa|id|codice|numero|invit\w*|cifr\w*|detta\w*|leggi\w*|ripeti\w*)\b/i;
+const ACTION_SIGNAL_REGEX = /\b(?:spost\w*|porta\w*|raggiung\w*|metti\w*|togli\w*|leva\w*|dai|assegna\w*|ruol[oi]|canal[ei]|stanz[ae]|vocale|privato|dm|scrivi\w*|manda\w*|avvis\w*|annunci\w*|ragazzi|tutti|dici|digli|dirgli|dille|dirle|di['’]?\s+a\w*|d[iì]\s+a\w*|riferi\w*|comunic\w*|fai\s+sapere|far\s+sapere|vai\s+in|entra\s+in|vai\s+a\s+dire|broadcast|chiedi\w*|chiudi\w*|blocca\w*|apri\w*|riapri\w*|sblocca\w*|stealth|silenzio|zitto|muto|parla\w*|voce|lento|veloce|rallent\w*|acceler\w*|traduci\w*|inglese|spagnolo|francese|tedesco|russo|portoghese|magazzino|scorte|sbloccato|lenny|ricordati|ricordami|timer|sorteggia\w*|scegli\w*|estrai\w*|testa\s+o\s+croce|dado|tira\w*|lancia\w*|quiz|classifica|domanda|perso|riassumi\w*|briefing|verbale|registra\w*|ferma\w*|termina\w*|avvia\w*|inizia\w*|avvistato|avvistati|nemici|debrief|lezione|errore|arbitro|decidi|litig\w*|imita\w*|come\s+farebbe|perla|tormentone|mappa|pin|segna\w*|mostra\w*|sos|allarme|succede|stanno\s+facendo|sotto|sopra|raduna\w*|riunisci\w*|stuta|appiccia|abbasc|ncopp|ngopp|dicc\w*|ricc\w*|miett\w*|famm\w*|messaggio|chat|base|clan|quanti|quante|chi\s+ha|chi\s+fa|id|codice|numero|invit\w*|cifr\w*|detta\w*|leggi\w*|ripeti\w*)\b/i;
 
 const ALLOWED_ACTION_TYPES = new Set([
   'stealth_toggle',
@@ -9,6 +9,7 @@ const ALLOWED_ACTION_TYPES = new Set([
   'voice_sos',
   'broadcast_voice',
   'send_dm',
+  'deliver_channel_message',
   'deliver_message',
   'intercom_ask',
   'room_lock',
@@ -149,10 +150,51 @@ export function validateRoutedAction(obj) {
         ? { type, targetName: String(obj.targetName).trim(), roleName: String(obj.roleName).trim() }
         : null;
     case 'send_dm':
-    case 'deliver_message':
       return obj.targetName && obj.messageText
         ? { type, targetName: String(obj.targetName).trim(), messageText: String(obj.messageText).trim() }
         : null;
+    case 'deliver_channel_message': {
+      const messageText = String(obj.messageText ?? '').trim();
+      if (!messageText) return null;
+      const rawDir = obj.direction === 'above' || obj.direction === 'below' ? obj.direction : null;
+      const rawCh = obj.channelName ? String(obj.channelName).trim() : '';
+      if (rawCh) {
+        const relMatch = rawCh.match(RELATIVE_CHANNEL_REGEX);
+        if (relMatch) {
+          return {
+            type,
+            channelName: null,
+            direction: /sopra|precedente/i.test(relMatch[1]) ? 'above' : 'below',
+            messageText,
+          };
+        }
+        const parsedDest = parseChannelDest(rawCh);
+        if (parsedDest.direction) {
+          return { type, channelName: null, direction: parsedDest.direction, messageText };
+        }
+        return { type, channelName: parsedDest.channelName || rawCh, direction: null, messageText };
+      }
+      return rawDir ? { type, channelName: null, direction: rawDir, messageText } : null;
+    }
+    case 'deliver_message': {
+      const targetName = String(obj.targetName ?? '').trim();
+      const messageText = String(obj.messageText ?? '').trim();
+      if (!targetName || !messageText) return null;
+      if (/^(?:tutti|tutti\s+quanti|tutti\s+i\s+canali|tutti\s+i\s+ragazzi|tutto\s+il\s+clan)$/i.test(targetName)) {
+        return { type: 'broadcast_voice', messageText };
+      }
+      if (
+        /^(?:(?:i\s+)?ragazzi|quelli|tutti\s+quelli)\s+(?:di|della|del|in|nel|nella)\s+/i.test(targetName) ||
+        /\b(?:vocale|canale|stanza)\b/i.test(targetName) ||
+        RELATIVE_CHANNEL_REGEX.test(targetName)
+      ) {
+        const dest = parseChannelDest(targetName);
+        if (dest.channelName || dest.direction) {
+          return { type: 'deliver_channel_message', ...dest, messageText };
+        }
+      }
+      return { type, targetName, messageText };
+    }
     case 'broadcast_voice':
       return obj.messageText ? { type, messageText: String(obj.messageText).trim() } : null;
     case 'voice_sos':
@@ -288,6 +330,9 @@ const ROUTER_SYSTEM_PROMPT = [
   '- Per "sotto/di sotto/stanza sotto/canale sotto/prossimo" usa SEMPRE move_relative con direction:"below" (e "sopra/precedente" -> direction:"above"), MAI move_to_channel.',
   '- Se chi parla si riferisce a sé stesso ("spostami", "mi sposti", "portami", "da me", "qui"), usa targetName:"__self__" o anchorName:"__self__".',
   '- Per leggere o dettare l\'ultimo ID / codice invito da 8 cifre dalla chat usa SEMPRE read_game_id.',
+  '- "fai un avviso / manda un avviso / dici a tutti che ..." -> broadcast_voice.',
+  '- "dici ai ragazzi della vocale 3 che ... / vai in vocale 2 e digli che ... / avvisa il canale sotto che ..." -> deliver_channel_message.',
+  '- "dici a Marco che ..." -> deliver_message.',
   'Azioni consentite (usa solo le chiavi indicate):',
   '{"type":"move_relative","targetName":"nome o __self__","direction":"above|below"}',
   '{"type":"move_to_user","targetName":"nome o __self__","anchorName":"nome o __self__"}',
@@ -296,6 +341,7 @@ const ROUTER_SYSTEM_PROMPT = [
   '{"type":"role_add","targetName":"nome","roleName":"ruolo"}',
   '{"type":"role_remove","targetName":"nome","roleName":"ruolo"}',
   '{"type":"send_dm","targetName":"nome","messageText":"testo"}',
+  '{"type":"deliver_channel_message","channelName":"nome canale o null","direction":"above|below|null","messageText":"testo"}',
   '{"type":"deliver_message","targetName":"nome","messageText":"testo"}',
   '{"type":"broadcast_voice","messageText":"testo"}',
   '{"type":"voice_sos","districtRaw":"distretto","plot":"plot o null"}',

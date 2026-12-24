@@ -1260,7 +1260,7 @@ export function broadcastInGuildVoice({ guildId, text, excludeChannelId = null, 
     if (forceVoice) {
       if (deliverVoiceOrStealth(s, text, { forceVoice: true, effect })) delivered += 1;
     } else {
-      enqueuePoliteSpeech(s, text, { minSilenceMs: 3500, maxWaitMs: 12_000, effect });
+      enqueuePoliteSpeech(s, text, { minSilenceMs: 600, maxWaitMs: 3_000, effect });
       delivered += 1;
     }
   }

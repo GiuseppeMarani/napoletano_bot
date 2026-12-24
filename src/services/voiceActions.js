@@ -121,6 +121,13 @@ const POLITE_INFINITIVE_MAP = {
   usare: 'usa',
   registrare: 'registra',
   fermare: 'ferma',
+  fare: 'fai',
+  annunciare: 'annuncia',
+  riferire: 'riferisci',
+  comunicare: 'comunica',
+  avvertire: 'avvisa',
+  entrare: 'entra',
+  andare: 'vai',
 };
 
 const MOVE_INF_TO_IMP = {
@@ -183,13 +190,17 @@ export function normalizeVoiceCommand(rawQuery) {
     text = next;
   }
 
+  // Normalize spoken obligation / request openers ("voglio che...", "che deve fare un avviso...")
+  text = text
+    .replace(/^(?:voglio\s+che|vorrei\s+che|ti\s+chiedo\s+di|che\s+deve|che\s+devi)\s+/i, '');
+
   // Normalize polite multi-word modal idioms
   text = text
-    .replace(/^(?:mi\s+)?(?:puoi|potresti|riesci\s+a|riusciresti\s+a)\s+(?:gentilmente\s+|un\s+attimo\s+)?andare\s+a\s+dire\b/i, 'dici')
+    .replace(/^(?:mi\s+)?(?:puoi|potresti|riesci\s+a|riusciresti\s+a|devi|deve|dovresti)\s+(?:gentilmente\s+|un\s+attimo\s+)?andare\s+a\s+dire\b/i, 'dici')
     .replace(/^(?:mi\s+)?(?:puoi|potresti|riesci\s+a|riusciresti\s+a)\s+(?:gentilmente\s+|un\s+attimo\s+)?far(?:e)?\s+vedere\b/i, 'mostra');
 
-  // Normalize polite modal + infinitive constructions
-  const modalMatch = text.match(/^(?:(mi|ci)\s+)?(?:puoi|potresti|riesci\s+a|riusciresti\s+a|vuoi|vorresti|prova\s+a)\s+(?:gentilmente\s+|un\s+attimo\s+)?([a-zàèéìòù]+)(.*)$/i);
+  // Normalize polite / obligation modal + infinitive constructions
+  const modalMatch = text.match(/^(?:(mi|ci)\s+)?(?:puoi|potresti|riesci\s+a|riusciresti\s+a|vuoi|vorresti|prova\s+a|devi|deve|dovresti|dovrai|bisogna|vai\s+a)\s+(?:gentilmente\s+|un\s+attimo\s+)?([a-zàèéìòù]+)(.*)$/i);
   if (modalMatch) {
     const clitic = (modalMatch[1] || '').toLowerCase();
     const verb = modalMatch[2].toLowerCase();
@@ -249,6 +260,12 @@ export function normalizeVoiceCommand(rawQuery) {
       .replace(/^ci\s+(?:sposti|porti|metti|raduni|riunisci)(?:\s+tutti)?\b/i, 'sposta tutti');
   }
 
+  // Normalize spoken imperative variants of "dire" before prepositions/pronouns
+  text = text.replace(
+    /^(?:di['’]|d[iì]|digli|dirgli|dille|dirle)\s+(?=(?:a|ad|ai|agli|alle|al|alla|nel|nella|nello|in|su|sul|sulla|tutti)\b)/i,
+    'dici ',
+  );
+
   // Remove redundant "a" after move verbs (keep "metti a <user> il ruolo <role>" intact!)
   if (/^(?:sposta|porta|manda)\s+a\s+/i.test(text)) {
     text = text.replace(/^(sposta|porta|manda)\s+a\s+/i, '$1 ');
@@ -301,7 +318,24 @@ function findBestTextChannel(guild, rawName) {
   return bestScore >= 55 ? best : null;
 }
 
-const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|raduna|riunisci|sorteggia|scegli|estrai|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad)|di\s+(?:a|ad)|dì\s+(?:a|ad)|vai\s+a\s+dire|manda\s+a\s+dire|avvisa|comunica|riferisci|scrivi\s+in\s+privato|manda\s+un\s+dm|chiedi\s+(?:a|ad|in|nel|nella)|chiudi\s+(?:la|il|quest[ao]|qui)|blocca\s+(?:la|il|quest[ao]|qui)|riapri\s+(?:la|il|quest[ao]|qui)|sblocca\s+(?:la|il|quest[ao]|qui)|traduci\s+in|ricordami|avvisami|metti\s+(?:un\s+)?timer|rallenta|accelera|registra\s+(?:il\s+)?briefing|inizia\s+(?:il\s+)?briefing|fine\s+briefing|stampa\s+(?:il\s+)?verbale|debrief|salva\s+(?:la\s+|questa\s+)?perla|imita|rispondi\s+come\s+farebbe|ascolta\s+tutti\s+e\s+(?:due|2)|fai\s+da\s+arbitro|segna\s+base|mostra\s+(?:la\s+)?mappa|abbiamo\s+avvistato|abbiamo\s+\d+|ho\s+sbloccato|leggi\s+l'?(?:ultimo\s+)?id|leggimi\s+l'?(?:ultimo\s+)?id|detta|dettami|ultimo\s+id|codice\s+invito)\b/i;
+const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|raduna|riunisci|sorteggia|scegli|estrai|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad|ai|agli|alle|al|alla|nel|nella|in|tutti)|di['’]?\s+(?:a|ad|ai|agli|alle|al|alla|nel|nella|in|tutti)|d[iì]\s+(?:a|ad|ai|agli|alle|al|alla|nel|nella|in|tutti)|digli|dirgli|dille|dirle|vai\s+a\s+dire|manda\s+a\s+dire|vai\s+(?:in|nel|nella)\s+(?:vocale|canale|stanza)|entra\s+(?:in|nel|nella)\s+(?:vocale|canale|stanza)|fai\s+(?:un\s+)?(?:avviso|annuncio)|manda\s+(?:un\s+)?(?:avviso|annuncio)|lancia\s+(?:un\s+)?(?:avviso|annuncio)|annuncia|avviso|annuncio|fai\s+sapere|avvisa|avverti|comunica|riferisci|scrivi\s+in\s+privato|manda\s+un\s+dm|chiedi\s+(?:a|ad|in|nel|nella)|chiudi\s+(?:la|il|quest[ao]|qui)|blocca\s+(?:la|il|quest[ao]|qui)|riapri\s+(?:la|il|quest[ao]|qui)|sblocca\s+(?:la|il|quest[ao]|qui)|traduci\s+in|ricordami|avvisami|metti\s+(?:un\s+)?timer|rallenta|accelera|registra\s+(?:il\s+)?briefing|inizia\s+(?:il\s+)?briefing|fine\s+briefing|stampa\s+(?:il\s+)?verbale|debrief|salva\s+(?:la\s+|questa\s+)?perla|imita|rispondi\s+come\s+farebbe|ascolta\s+tutti\s+e\s+(?:due|2)|fai\s+da\s+arbitro|segna\s+base|mostra\s+(?:la\s+)?mappa|abbiamo\s+avvistato|abbiamo\s+\d+|ho\s+sbloccato|leggi\s+l'?(?:ultimo\s+)?id|leggimi\s+l'?(?:ultimo\s+)?id|detta|dettami|ultimo\s+id|codice\s+invito)\b/i;
+
+export function parseChannelDest(rawDest) {
+  let cleaned = String(rawDest ?? '')
+    .replace(/^(?:(?:a|ad|ai|agli|alle)\s+)?(?:i\s+ragazzi|ragazzi|quelli|tutti\s+quelli|la\s+gente|il\s+gruppo|la\s+squadra|il\s+team|chi\s+sta|chi\s+[eè])\s+(?:di|della|del|dello|dell['’]|in|nel|nella|nello|su|sul|sulla|al|alla)\s+/i, '')
+    .replace(/^(?:il|la|lo|l'|nel|nella|al|alla|in|di|della|del|dello|dell['’])\s+/i, '')
+    .replace(/[.,!?]+$/g, '')
+    .trim();
+
+  const relMatch = cleaned.match(/^(?:(?:canale|stanza|vocale)\s+)?(?:di\s+|qui\s+|qua\s+)?(sotto|prossimo|successivo|gi[uù]|sopra|precedente)$/i);
+  if (relMatch) {
+    return {
+      channelName: null,
+      direction: /sopra|precedente/i.test(relMatch[1]) ? 'above' : 'below',
+    };
+  }
+  return { channelName: cleaned || null, direction: null };
+}
 
 export function looksLikeVoiceAction(rawQuery) {
   const q = normalizeVoiceCommand(rawQuery);
@@ -310,6 +344,9 @@ export function looksLikeVoiceAction(rawQuery) {
 
 export function getVoiceActionRetryHint(rawQuery) {
   const q = normalizeVoiceCommand(rawQuery);
+  if (/\b(?:avvis|annunci|broadcast)\b/i.test(q)) {
+    return 'Dimmi pure cosa devo annunciare e a chi: ad esempio "avvisa tutti che partiamo" oppure "dici in vocale 3 che arriviamo".';
+  }
   if (/\bruol[oi]\b/i.test(q)) {
     return 'Non ho capito bene il ruolo o il nome. Dimmi ad esempio: dai il ruolo Raider a Marco.';
   }
@@ -390,10 +427,40 @@ export function parseVoiceAction(rawQuery) {
     };
   }
 
+  // E0. Channel-targeted announcement / message (BEFORE generic broadcast & deliver_message!)
+  const chMsgGroup = q.match(/^(?:dici|di['’]?|d[iì]|digli|avvisa|avverti|comunica|riferisci|fai\s+sapere|fai\s+un\s+(?:avviso|annuncio)|manda\s+un\s+(?:avviso|annuncio)|lancia\s+un\s+(?:avviso|annuncio))\s+(?:(?:a|ad|ai|agli|alle)\s+)?(?:i\s+ragazzi|ragazzi|quelli|tutti\s+quelli|la\s+gente|il\s+gruppo|la\s+squadra|il\s+team|chi\s+sta|chi\s+[eè])\s+(?:di|della|del|dello|dell['’]|in|nel|nella|nello|su|sul|sulla|al|alla)\s+(.+?)\s+(?:che|di|:)\s+(.+)$/i);
+  if (chMsgGroup) {
+    const dest = parseChannelDest(chMsgGroup[1]);
+    const messageText = chMsgGroup[2].trim();
+    if (messageText && (dest.channelName || dest.direction)) {
+      return { type: 'deliver_channel_message', ...dest, messageText };
+    }
+  }
+  const chMsgDirect = q.match(/^(?:dici|di['’]?|d[iì]|digli|avvisa|avverti|comunica|riferisci|fai\s+sapere|fai\s+un\s+(?:avviso|annuncio)|manda\s+un\s+(?:avviso|annuncio)|lancia\s+un\s+(?:avviso|annuncio))\s+(?:in|nel|nella|nello|al|alla|su|sul|sulla)\s+((?:(?:canale|vocale|stanza|room)\s+[^:]+?)|(?:(?:quello|quella)\s+)?(?:di\s+|qui\s+)?(?:sotto|sopra))\s+(?:che|di|:)\s+(.+)$/i);
+  if (chMsgDirect) {
+    const dest = parseChannelDest(chMsgDirect[1]);
+    const messageText = chMsgDirect[2].trim();
+    if (messageText && (dest.channelName || dest.direction)) {
+      return { type: 'deliver_channel_message', ...dest, messageText };
+    }
+  }
+  const chMsgGo = q.match(/^(?:vai|entra|passa|salta)\s+(?:in|nel|nella|nello|al|alla|su|sul|sulla|di)\s+(.+?)\s+(?:e|a)\s+(?:dici|di['’]?|d[iì]|digli|dirgli|dille|avvisa|avvisali|avvisarli|avverti|avvertili|comunica|riferisci|fai\s+sapere|fai\s+un\s+(?:avviso|annuncio)|di\s+loro)\s*(?:che|di|:)?\s+(.+)$/i);
+  if (chMsgGo) {
+    const dest = parseChannelDest(chMsgGo[1]);
+    const messageText = chMsgGo[2].trim();
+    if (messageText && (dest.channelName || dest.direction)) {
+      return { type: 'deliver_channel_message', ...dest, messageText };
+    }
+  }
+
   // E. Broadcast across all active voice channels
-  const bcMatch = q.match(/^(?:avvisa|comunica|dici|broadcast)\s+(?:a\s+)?(?:tutti\s+i\s+canali|tutti\s+in\s+vocale|tutti(?:\s+quanto)?)(?:\s+che)?\s+(.+)$/i);
+  const bcMatch = q.match(/^(?:avvisa|avverti|comunica|dici|di['’]?|d[iì]|digli|riferisci|fai\s+sapere|annuncia|broadcast)\s+(?:a\s+|ad\s+)?(?:tutti\s+i\s+canali(?:\s+vocali)?|tutti\s+i\s+ragazzi|tutti\s+in\s+vocale|tutto\s+il\s+clan|tutti\s+quanti|tutti\s+quanto|tutti)(?:\s+(?:che|di|:))?\s+(.+)$/i);
   if (bcMatch) {
     return { type: 'broadcast_voice', messageText: bcMatch[1].trim() };
+  }
+  const bcAnnounce = q.match(/^(?:(?:fai|manda|invia|lancia)\s+(?:un\s+)?(?:avviso|annuncio)|annuncia)(?:\s+(?:generale|vocale|a\s+tutti(?:\s+i\s+canali|\s+i\s+ragazzi|\s+quanti)?|in\s+tutti\s+i\s+canali|al\s+clan))?(?:\s+(?:che|di|:))?\s+(.+)$/i);
+  if (bcAnnounce) {
+    return { type: 'broadcast_voice', messageText: bcAnnounce[1].trim() };
   }
 
   // F. Direct Message (DM) via voice
@@ -837,14 +904,24 @@ export async function executeVoiceAction(
     const sender = callerMember?.displayName || 'Qualcuno';
     const text = `Annuncio da ${sender}: ${action.messageText}`;
     const count = typeof broadcastVoiceFn === 'function'
-      ? broadcastVoiceFn({ guildId: guild.id, text, forceVoice: false })
+      ? broadcastVoiceFn({ guildId: guild.id, text, excludeChannelId: currentVoiceChannelId, forceVoice: true, effect: 'radio' })
       : 0;
+    if (count > 0) {
+      return {
+        ok: true,
+        title: 'Broadcast vocale',
+        message: count === 1
+          ? 'Fatto! Ho avvisato l\'altro canale vocale.'
+          : `Fatto! Ho trasmesso l'avviso in altri ${count} canali vocali.`,
+        embedDescription: `📢 **Avviso trasmesso (${count} canali):** ${action.messageText}`,
+      };
+    }
     return {
       ok: true,
-      title: 'Broadcast vocale',
-      message: count > 0
-        ? `Annuncio trasmesso in ${count} canali vocali attivi!`
-        : 'Non ci sono altri canali vocali attivi in questo momento.',
+      title: 'Avviso vocale',
+      message: `Attenzione ragazzi, avviso da ${sender}: ${action.messageText}`,
+      forceVoice: true,
+      effect: 'radio',
     };
   }
 
@@ -1395,10 +1472,90 @@ export async function executeVoiceAction(
     }
   }
 
+  // Deliver spoken announcement/message to a specific voice channel
+  if (action.type === 'deliver_channel_message') {
+    const destChannel = action.direction
+      ? findRelativeVoiceChannel(guild, currentVoiceChannelId, action.direction)
+      : findBestVoiceChannel(guild, action.channelName);
+
+    if (!destChannel) {
+      return {
+        ok: false,
+        title: 'Canale vocale non trovato',
+        message: action.direction
+          ? `Non c'è nessun canale vocale ${action.direction === 'above' ? 'sopra' : 'sotto'} a questo.`
+          : `Non trovo nessun canale vocale simile a "${action.channelName}".`,
+      };
+    }
+
+    const senderName = callerMember?.displayName || 'Qualcuno';
+    const transformed = transformMessageForRecipient(action.messageText);
+    const spokenText = `Avviso da ${senderName}: ${transformed}.`;
+
+    try {
+      await deliverVoiceMessageFn({
+        guildId: guild.id,
+        targetVoiceChannelId: destChannel.id,
+        targetVoiceChannelName: destChannel.name,
+        text: spokenText,
+        db,
+        config,
+      });
+      return {
+        ok: true,
+        title: `Messaggio inviato — ${destChannel.name}`,
+        message: replyInNeapolitan
+          ? `Fatt'! Aggio avvisato 'e guagliune in ${destChannel.name}.`
+          : `Fatto! Ho riferito il messaggio in ${destChannel.name}.`,
+        embedDescription: `📢 **In ${destChannel.name}** (da ${senderName}): ${action.messageText}`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        title: 'Errore consegna messaggio',
+        message: `Non sono riuscito a entrare in ${destChannel.name}: ${err.message}`,
+      };
+    }
+  }
+
   // Deliver spoken message to another member in their voice channel
   if (action.type === 'deliver_message') {
     const target = await findBestMember(guild, action.targetName, { db, preferVoice: true });
     if (!target) {
+      // Fallback: check if targetName actually refers to a voice channel (e.g. "i ragazzi della vocale 3")
+      const fallbackDest = parseChannelDest(action.targetName);
+      const destChannel = fallbackDest.direction
+        ? findRelativeVoiceChannel(guild, currentVoiceChannelId, fallbackDest.direction)
+        : (fallbackDest.channelName ? findBestVoiceChannel(guild, fallbackDest.channelName) : null);
+      if (destChannel) {
+        const senderName = callerMember?.displayName || 'Qualcuno';
+        const transformed = transformMessageForRecipient(action.messageText);
+        const spokenText = `Avviso da ${senderName}: ${transformed}.`;
+        try {
+          await deliverVoiceMessageFn({
+            guildId: guild.id,
+            targetVoiceChannelId: destChannel.id,
+            targetVoiceChannelName: destChannel.name,
+            text: spokenText,
+            db,
+            config,
+          });
+          return {
+            ok: true,
+            title: `Messaggio inviato — ${destChannel.name}`,
+            message: replyInNeapolitan
+              ? `Fatt'! Aggio avvisato 'e guagliune in ${destChannel.name}.`
+              : `Fatto! Ho riferito il messaggio in ${destChannel.name}.`,
+            embedDescription: `📢 **In ${destChannel.name}** (da ${senderName}): ${action.messageText}`,
+          };
+        } catch (err) {
+          return {
+            ok: false,
+            title: 'Errore consegna messaggio',
+            message: `Non sono riuscito a entrare in ${destChannel.name}: ${err.message}`,
+          };
+        }
+      }
       return { ok: false, title: 'Destinatario non trovato', message: `Non trovo nessun utente simile a "${action.targetName}".` };
     }
     if (!target.voice?.channel) {

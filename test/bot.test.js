@@ -11,7 +11,7 @@ import { clearChannelSession, getChannelContext, recordChannelTurn } from '../sr
 import { countHumanMembers, shouldAutoJoinChannel } from '../src/services/voiceAutoManager.js';
 import { FIRST_TIME_GREETINGS, pickJoinGreeting, RECENT_GREET_COOLDOWN_MS, RETURNING_GREETINGS } from '../src/services/voiceGreetings.js';
 import { findBestMember, findBestVoiceChannel, findRelativeVoiceChannel, scoreFuzzyMatch } from '../src/services/discordFuzzy.js';
-import { getVoiceActionRetryHint, normalizeVoiceCommand, parseVoiceAction, looksLikeVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
+import { executeVoiceAction, getVoiceActionRetryHint, normalizeVoiceCommand, parseVoiceAction, looksLikeVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
 import { parseWorkerTokens } from '../src/config.js';
 import { ChannelType } from 'discord.js';
 import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, extractTrailingQuestion, formatStepsForSpeech, isAllowedLanguageUrl, stripHtml, verifyKefirRobRunSource } from '../src/services/researchService.js';
@@ -1237,6 +1237,125 @@ test('command understanding upgrade: polite normalization, natural actions, self
   assert.ok(prompt.includes('Vocale #3'));
   assert.ok(!prompt.includes('🔥'));
   assert.ok(prompt.length <= 420);
+});
+
+test('broadcast and channel-targeted voice announcements', async () => {
+  // 1. Deterministic parsing
+  assert.deepEqual(parseVoiceAction('devi fare un avviso a tutti che tra 5 minuti partiamo'), {
+    type: 'broadcast_voice',
+    messageText: 'tra 5 minuti partiamo',
+  });
+  assert.deepEqual(parseVoiceAction('fai un avviso che ci stanno raidando'), {
+    type: 'broadcast_voice',
+    messageText: 'ci stanno raidando',
+  });
+  assert.deepEqual(parseVoiceAction('dici a tutti che siamo pronti'), {
+    type: 'broadcast_voice',
+    messageText: 'siamo pronti',
+  });
+  assert.deepEqual(parseVoiceAction('dì a tutti che arriviamo'), {
+    type: 'broadcast_voice',
+    messageText: 'arriviamo',
+  });
+  assert.deepEqual(parseVoiceAction('dici ai ragazzi della vocale 3 che arriviamo subito'), {
+    type: 'deliver_channel_message',
+    channelName: 'vocale 3',
+    direction: null,
+    messageText: 'arriviamo subito',
+  });
+  assert.deepEqual(parseVoiceAction('avvisa quelli del canale sotto che ci serve aiuto'), {
+    type: 'deliver_channel_message',
+    channelName: null,
+    direction: 'below',
+    messageText: 'ci serve aiuto',
+  });
+  assert.deepEqual(parseVoiceAction('vai in vocale 2 e digli che partiamo'), {
+    type: 'deliver_channel_message',
+    channelName: 'vocale 2',
+    direction: null,
+    messageText: 'partiamo',
+  });
+  assert.deepEqual(parseVoiceAction('fai un avviso in vocale 3 che siamo pronti'), {
+    type: 'deliver_channel_message',
+    channelName: 'vocale 3',
+    direction: null,
+    messageText: 'siamo pronti',
+  });
+
+  // 2. Guards prevent web search leakage while keeping game queries clean
+  assert.equal(looksLikeVoiceAction('devi fare un avviso'), true);
+  assert.equal(looksLikeVoiceAction('fai un annuncio'), true);
+  assert.equal(looksLikeVoiceAction('dici ai ragazzi della vocale 3'), true);
+  assert.equal(hasPotentialActionSignal('fai un avviso generale'), true);
+  assert.equal(hasPotentialActionSignal('dici ai ragazzi della vocale 3'), true);
+  assert.equal(hasPotentialActionSignal('dove posso trovare i decoder?'), false);
+
+  // 3. Semantic self-healing in validateRoutedAction
+  assert.deepEqual(
+    validateRoutedAction({ type: 'deliver_message', targetName: 'tutti', messageText: 'ciao' }),
+    { type: 'broadcast_voice', messageText: 'ciao' },
+  );
+  assert.deepEqual(
+    validateRoutedAction({ type: 'deliver_message', targetName: 'i ragazzi della vocale 3', messageText: 'arriviamo' }),
+    { type: 'deliver_channel_message', channelName: 'vocale 3', direction: null, messageText: 'arriviamo' },
+  );
+
+  // 4. executeVoiceAction end-to-end with mock guild & callbacks
+  const mockGuild = {
+    id: 'g1',
+    members: { me: null, cache: new Map(), fetchMe: async () => null },
+    channels: {
+      cache: new Map([
+        ['cat1', { id: 'cat1', type: ChannelType.GuildCategory, rawPosition: 0 }],
+        ['v1', { id: 'v1', name: '📣・Vocale #1', type: ChannelType.GuildVoice, parentId: 'cat1', rawPosition: 0 }],
+        ['v3', { id: 'v3', name: '📣・Vocale #3', type: ChannelType.GuildVoice, parentId: 'cat1', rawPosition: 2 }],
+      ]),
+    },
+  };
+  const mockDb = { getGuildSettings: () => ({ style: 'napl' }) };
+  const caller = { id: 'u1', displayName: 'Juky' };
+
+  const deliveries = [];
+  const chRes = await executeVoiceAction(
+    { type: 'deliver_channel_message', channelName: 'vocale 3', direction: null, messageText: 'arriviamo subito' },
+    {
+      guild: mockGuild,
+      callerMember: caller,
+      currentVoiceChannelId: 'v1',
+      db: mockDb,
+      config: {},
+      deliverVoiceMessageFn: async (payload) => {
+        deliveries.push(payload);
+      },
+    },
+  );
+  assert.equal(chRes.ok, true);
+  assert.equal(deliveries.length, 1);
+  assert.equal(deliveries[0].targetVoiceChannelId, 'v3');
+  assert.equal(deliveries[0].targetVoiceChannelName, '📣・Vocale #3');
+  assert.match(deliveries[0].text, /Juky/);
+  assert.match(deliveries[0].text, /arriviamo subito/);
+
+  const broadcasts = [];
+  const bcRes = await executeVoiceAction(
+    { type: 'broadcast_voice', messageText: 'partiamo ora' },
+    {
+      guild: mockGuild,
+      callerMember: caller,
+      currentVoiceChannelId: 'v1',
+      db: mockDb,
+      config: {},
+      broadcastVoiceFn: (payload) => {
+        broadcasts.push(payload);
+        return 2;
+      },
+    },
+  );
+  assert.equal(bcRes.ok, true);
+  assert.equal(broadcasts.length, 1);
+  assert.equal(broadcasts[0].excludeChannelId, 'v1');
+  assert.equal(broadcasts[0].forceVoice, true);
+  assert.equal(broadcasts[0].effect, 'radio');
 });
 
 test('commands: all 15 slash commands are valid and satisfy Discord limits', () => {

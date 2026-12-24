@@ -223,7 +223,7 @@ async function transcribeWithLocalWhisper(pcmBuffer, config = {}) {
   return task;
 }
 
-const BASE_WHISPER_PROMPT = 'Napoletano, sposta, vocale, canale, stanza, ruolo, dettami, ultimo ID, codice invito, sotto, sopra, chiudi, apri, stealth, briefing, debrief, arbitro, magazzino, ricordami, Rob Run, Looty Bay, Highlands, Sit-Down, Decoder, Fusibili, Lenny.';
+const BASE_WHISPER_PROMPT = 'Napoletano, sposta, avviso, avvisa, annuncio, ragazzi, tutti, digli, vocale, canale, stanza, ruolo, dettami, ultimo ID, codice invito, sotto, sopra, chiudi, apri, stealth, briefing, debrief, arbitro, magazzino, ricordami, Rob Run, Looty Bay, Highlands, Sit-Down, Decoder, Fusibili, Lenny.';
 
 function sanitizeHintItem(raw) {
   return String(raw ?? '')
