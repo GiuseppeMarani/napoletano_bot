@@ -144,6 +144,17 @@ test('wakeword: matches "Napoletano" variants and extracts spoken command', () =
   assert.equal(tinyVariant.matched, true);
   assert.equal(tinyVariant.query, 'come stai');
 
+  const splitWhisper = extractWakewordCommand('Napoli da no come stai.');
+  assert.equal(splitWhisper.matched, true);
+  assert.equal(splitWhisper.query, 'come stai');
+
+  const napoliTano = extractWakewordCommand('Napoli tano quanti decoder per una mansion');
+  assert.equal(napoliTano.matched, true);
+  assert.equal(napoliTano.query, 'quanti decoder per una mansion');
+
+  const noFalsePositive = extractWakewordCommand('Forza Napoli sempre!');
+  assert.equal(noFalsePositive.matched, false);
+
   const onlyWake = extractWakewordCommand('Napoletano!');
   assert.equal(onlyWake.matched, true);
   assert.equal(onlyWake.query, '');
@@ -199,14 +210,15 @@ test('wakeword stop commands and STT noise gate / hallucination filters work', (
   assert.equal(getActiveSttProvider({ sttProvider: 'local', groqApiKey: 'gsk_123' }), 'local');
   assert.equal(getActiveSttProvider({ sttProvider: 'auto', groqApiKey: 'gsk_123' }), 'groq');
 
-  // Float32 16kHz mono downsampling
+  // Float32 16kHz mono downsampling (+150ms silence padding each side, peak normalized to 0.85)
   const f32 = pcm48kStereoToFloat32_16kMono(Buffer.alloc(48000 * 4));
-  assert.equal(f32.length, 16000);
+  assert.equal(f32.length, 16000 + 4800);
   const loud48k = Buffer.alloc(4800 * 4);
   for (let i = 0; i < 4800 * 2; i++) loud48k.writeInt16LE(16384, i * 2);
   const loudF32 = pcm48kStereoToFloat32_16kMono(loud48k);
-  assert.equal(loudF32.length, 1600);
-  assert.ok(Math.abs(loudF32[0] - 0.5) < 0.01);
+  assert.equal(loudF32.length, 1600 + 4800);
+  assert.equal(loudF32[0], 0); // leading padding
+  assert.ok(Math.abs(loudF32[2400] - 0.85) < 0.01); // peak normalized
 });
 
 test('researchService: sitemap parsing, HTML stripping, and 2-3 site cross-referencing', () => {

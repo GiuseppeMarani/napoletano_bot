@@ -1,7 +1,7 @@
 import path from 'node:path';
 
 export const MIN_SPEECH_RMS = 90;
-export const DEFAULT_LOCAL_WHISPER_MODEL = 'onnx-community/whisper-tiny';
+export const DEFAULT_LOCAL_WHISPER_MODEL = 'onnx-community/whisper-base';
 
 const WHISPER_HALLUCINATIONS = [
   'sottotitoli creati',
@@ -61,14 +61,17 @@ export function isNoiseTranscript(text) {
 }
 
 /**
- * Downsamples Discord 48kHz stereo S16LE PCM directly to 16kHz mono Float32Array [-1, 1] for local Whisper.
+ * Downsamples Discord 48kHz stereo S16LE PCM to 16kHz mono Float32Array [-1, 1] for local Whisper,
+ * adding 150ms silence padding on both ends and peak-normalizing to 0.85 so Whisper never clips the wakeword.
  */
 export function pcm48kStereoToFloat32_16kMono(pcmBuffer) {
   const inputFrames = Math.floor(pcmBuffer.length / 4);
   const ratio = 3;
   const outputSamples = Math.floor(inputFrames / ratio);
-  const out = new Float32Array(outputSamples);
+  const padSamples = 2400; // 150ms @ 16kHz
+  const out = new Float32Array(outputSamples + padSamples * 2);
 
+  let peak = 0;
   for (let i = 0; i < outputSamples; i++) {
     let sum = 0;
     const baseFrame = i * ratio;
@@ -78,8 +81,17 @@ export function pcm48kStereoToFloat32_16kMono(pcmBuffer) {
       const right = pcmBuffer.readInt16LE(offset + 2);
       sum += (left + right) * 0.5;
     }
-    const sample = (sum / ratio) / 32768;
-    out[i] = Math.max(-1, Math.min(1, sample));
+    const sample = Math.max(-1, Math.min(1, (sum / ratio) / 32768));
+    out[padSamples + i] = sample;
+    const abs = Math.abs(sample);
+    if (abs > peak) peak = abs;
+  }
+
+  if (peak > 0.01) {
+    const gain = 0.85 / peak;
+    for (let i = padSamples; i < padSamples + outputSamples; i++) {
+      out[i] = Math.max(-1, Math.min(1, out[i] * gain));
+    }
   }
 
   return out;
