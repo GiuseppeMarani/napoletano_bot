@@ -131,21 +131,33 @@ export function tokenizeQuery(query) {
   return [...expanded];
 }
 
+const FOREIGN_LANG_PATH_REGEX = /\/(?:de|ru|fr|es|pt|pl|tr|ja|ko|zh|uk|vi|th|id|nl|sv|cs|ar|hi|pt-br|zh-cn|zh-tw)\//i;
+
+export function isAllowedLanguageUrl(url) {
+  return !FOREIGN_LANG_PATH_REGEX.test(String(url ?? ''));
+}
+
 export function extractSitemapUrls(xml) {
   const urls = [];
   const regex = /<loc>\s*(https?:\/\/[^<\s]+)\s*<\/loc>/gi;
   let match;
   while ((match = regex.exec(String(xml ?? ''))) !== null) {
-    urls.push(match[1]);
+    if (isAllowedLanguageUrl(match[1])) {
+      urls.push(match[1]);
+    }
   }
   return urls;
 }
 
 export function stripHtml(html) {
-  return String(html ?? '')
+  const raw = String(html ?? '');
+  const mainMatch = raw.match(/<(?:main|article)\b[^>]*>([\s\S]*?)<\/(?:main|article)>/i);
+  const target = mainMatch ? mainMatch[1] : raw;
+  return target
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
     .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
+    .replace(/<aside[\s\S]*?<\/aside>/gi, ' ')
     .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
     .replace(/<header[\s\S]*?<\/header>/gi, ' ')
     .replace(/<noscript[\s\S]*?<\/noscript>/gi, ' ')
@@ -221,6 +233,7 @@ function pickBestSitemapUrl(urls, tokens) {
   let best = null;
   let bestScore = 0;
   for (const url of urls) {
+    if (!isAllowedLanguageUrl(url)) continue;
     const slug = normalizeText(url.replace(/^https?:\/\/[^/]+/, '').replace(/[/_.-]+/g, ' '));
     let score = 0;
     for (const tok of tokens) {
@@ -234,7 +247,7 @@ function pickBestSitemapUrl(urls, tokens) {
       best = url;
     }
   }
-  return bestScore >= 2 ? { url: best, score: bestScore } : null;
+  return bestScore >= 4 ? { url: best, score: bestScore } : null;
 }
 
 async function searchSitemapSource(domain, sitemapUrl, tokens) {
@@ -481,9 +494,9 @@ export async function translateToItalian(text) {
   if (!clean) return '';
   if (looksItalian(clean)) return clean;
 
-  // Primary free endpoint: Google Translate GTX
+  // Primary free endpoint: Google Translate GTX (auto-detects EN, DE, RU, etc. -> IT)
   try {
-    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=it&dt=t&q=${encodeURIComponent(clean.slice(0, 1000))}`;
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=it&dt=t&q=${encodeURIComponent(clean.slice(0, 800))}`;
     const res = await fetch(url, {
       headers: { 'User-Agent': 'Mozilla/5.0' },
       signal: AbortSignal.timeout(4000),
@@ -548,11 +561,11 @@ export function formatStepsForSpeech(italianText, followUpPrompt = null) {
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
     .filter((s) => s.length >= 12)
-    .slice(0, 3);
+    .slice(0, 2);
 
   let body;
   if (sentences.length >= 2) {
-    const labels = ['Primo:', 'Secondo:', 'Terzo:'];
+    const labels = ['Primo:', 'Secondo:'];
     body = sentences
       .map((s, i) => {
         const alreadyNumbered = /^(primo|secondo|terzo|passo|\d+[.)])/i.test(s);
@@ -561,6 +574,12 @@ export function formatStepsForSpeech(italianText, followUpPrompt = null) {
       .join(' ');
   } else {
     body = sentences[0] ?? cleaned;
+  }
+
+  if (body.length > 240) {
+    const cut = body.slice(0, 240);
+    const sp = cut.lastIndexOf(' ');
+    body = `${(sp > 60 ? cut.slice(0, sp) : cut).trim()}.`;
   }
 
   if (followUpPrompt && !body.toLowerCase().includes('vuoi sapere')) {
@@ -702,7 +721,7 @@ export async function researchRobRunTopic(query, { config, styleName = 'napoleta
     const translatedSources = await Promise.all(
       crossRef.sources.map(async (s) => ({
         ...s,
-        snippetIt: await translateToItalian(s.snippet.slice(0, 320)),
+        snippetIt: await translateToItalian(s.snippet.slice(0, 220)),
       })),
     );
     const summaryLines = translatedSources.map((s, i) => `**${i + 1}.** ${s.snippetIt} *(fonte: \`${s.domain}\`)*`);

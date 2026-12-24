@@ -19,7 +19,7 @@ import {
   warmUpLocalStt,
 } from './sttService.js';
 import { DEFAULT_TTS_VOICE, synthesizeVoiceResource } from './ttsService.js';
-import { executeVoiceAction, parseVoiceAction } from './voiceActions.js';
+import { executeVoiceAction, looksLikeVoiceAction, parseVoiceAction } from './voiceActions.js';
 import { pickJoinGreeting } from './voiceGreetings.js';
 import { getPrimaryGuild, getWorkersForGuild } from './voicePool.js';
 import { extractWakewordCommand, isAffirmativeReply, isNegativeReply, isStopCommand } from './wakeword.js';
@@ -243,6 +243,14 @@ async function processUserAudio(session, userId, pcmBuffer) {
       console.error(`[voice:${session.voiceChannelName}] ⚠️ Errore azione vocale:`, err);
       enqueueSpeech(session, 'Scusa, non sono riuscito a eseguire questo comando.');
     }
+    return;
+  }
+
+  // Never send malformed server commands ("sposta ...", "dai ruolo ...", "dici a ...") to web search!
+  if (looksLikeVoiceAction(query)) {
+    session.pendingFollowUp.delete(userId);
+    console.log(`[voice:${session.voiceChannelName}] ⚠️ Comando vocale non riconosciuto completamente (bloccata ricerca web): "${query}"`);
+    enqueueSpeech(session, 'Non ho capito bene il comando. Ripetimi il nome e il canale più chiaro.');
     return;
   }
 

@@ -11,10 +11,10 @@ import { clearChannelSession, getChannelContext, recordChannelTurn } from '../sr
 import { countHumanMembers, shouldAutoJoinChannel } from '../src/services/voiceAutoManager.js';
 import { FIRST_TIME_GREETINGS, pickJoinGreeting, RECENT_GREET_COOLDOWN_MS, RETURNING_GREETINGS } from '../src/services/voiceGreetings.js';
 import { findBestVoiceChannel, findRelativeVoiceChannel, scoreFuzzyMatch } from '../src/services/discordFuzzy.js';
-import { parseVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
+import { parseVoiceAction, looksLikeVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
 import { parseWorkerTokens } from '../src/config.js';
 import { ChannelType } from 'discord.js';
-import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, formatStepsForSpeech, stripHtml } from '../src/services/researchService.js';
+import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, formatStepsForSpeech, isAllowedLanguageUrl, stripHtml } from '../src/services/researchService.js';
 import { matchLocalKnowledge, normalizeItalianGamingSlang } from '../src/services/knowledgeEngine.js';
 import { createDatabase } from '../src/db/database.js';
 import { commands } from '../src/commands/index.js';
@@ -517,6 +517,7 @@ test('voiceGreetings and voice_seen_users avoid repeating wakeword intro and res
 test('discordFuzzy and voiceActions: fuzzy names/channels, relative move, roles, and message delivery', () => {
   assert.ok(scoreFuzzyMatch('fire', 'firestrikegames') >= 80);
   assert.ok(scoreFuzzyMatch('nost', 'nost090909') >= 80);
+  assert.ok(scoreFuzzyMatch('nostro', 'nost090909') >= 75);
   assert.ok(scoreFuzzyMatch('vocale due', 'Vocale 2') >= 80);
 
   const mockGuild = {
@@ -556,6 +557,16 @@ test('discordFuzzy and voiceActions: fuzzy names/channels, relative move, roles,
     targetName: 'ciro',
     channelName: 'vocale due',
   });
+  assert.deepEqual(parseVoiceAction('sposta il nostro invocale 3'), {
+    type: 'move_to_channel',
+    targetName: 'nostro',
+    channelName: 'vocale 3',
+  });
+  assert.equal(looksLikeVoiceAction('sposta qualcuno boh'), true);
+  assert.equal(looksLikeVoiceAction('come stai'), false);
+  assert.equal(isAllowedLanguageUrl('https://robrun.info/de/guides/building-plan/'), false);
+  assert.equal(isAllowedLanguageUrl('https://robrun.info/ru/items/'), false);
+  assert.equal(isAllowedLanguageUrl('https://robrun.info/guides/building-plan/'), true);
   assert.deepEqual(parseVoiceAction('dai il ruolo fighter a ciro'), {
     type: 'role_add',
     roleName: 'fighter',

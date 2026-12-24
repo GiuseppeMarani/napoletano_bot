@@ -61,8 +61,31 @@ export function transformMessageForRecipient(rawMsg) {
   return msg.replace(/\s+/g, ' ').trim();
 }
 
+function fixGluedVoiceWords(text) {
+  return String(text ?? '')
+    .replace(/\binvocale\b/gi, 'in vocale')
+    .replace(/\bnelcanale\b/gi, 'nel canale')
+    .replace(/\bnellavocale\b/gi, 'nella vocale')
+    .replace(/\bnellastanza\b/gi, 'nella stanza')
+    .replace(/\bincanale\b/gi, 'in canale')
+    .replace(/\binstanza\b/gi, 'in stanza')
+    .replace(/\bnelvocale\b/gi, 'nel vocale')
+    .replace(/\bquisotto\b/gi, 'qui sotto')
+    .replace(/\bquisopra\b/gi, 'qui sopra')
+    .replace(/\bsottocanale\b/gi, 'sotto canale')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad)|di\s+(?:a|ad)|dì\s+(?:a|ad)|vai\s+a\s+dire|manda\s+a\s+dire|avvisa|comunica|riferisci)\b/i;
+
+export function looksLikeVoiceAction(rawQuery) {
+  const q = fixGluedVoiceWords(String(rawQuery ?? '').trim());
+  return ACTION_INTENT_REGEX.test(q);
+}
+
 export function parseVoiceAction(rawQuery) {
-  const q = String(rawQuery ?? '').trim().replace(/[.!?]+$/g, '').replace(/\s+/g, ' ');
+  const q = fixGluedVoiceWords(String(rawQuery ?? '').trim().replace(/[.!?]+$/g, ''));
   if (!q) return null;
 
   // 1. Deliver spoken message to another member in their voice channel

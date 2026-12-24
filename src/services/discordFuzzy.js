@@ -51,6 +51,12 @@ export function scoreFuzzyMatch(rawQuery, rawCandidate) {
   if (cCompact.startsWith(qCompact) && qCompact.length >= 3) return 90;
   if (cCompact.includes(qCompact) && qCompact.length >= 3) return 80;
 
+  // Numeric-suffix stripping ("nost090909" -> "nost" matches "nostro", "Ciro99" -> "ciro")
+  const cAlpha = cCompact.replace(/\d+$/g, '');
+  if (cAlpha.length >= 3 && (qCompact.startsWith(cAlpha) || cAlpha.startsWith(qCompact))) {
+    return 84;
+  }
+
   // Phonetic + Levenshtein similarity across full string and individual tokens
   const qFold = phoneticFoldIt(qCompact);
   const cFold = phoneticFoldIt(cCompact);
