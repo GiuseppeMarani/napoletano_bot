@@ -11,4 +11,10 @@ export const config = {
   dbPath: process.env.DB_PATH?.trim() || './data/napl-bot.sqlite',
   pollIntervalMs: pollSeconds * 1000,
   timezone: 'Europe/Rome',
+  voiceWakeword: (process.env.VOICE_WAKEWORD?.trim() || 'napoletano').toLowerCase(),
+  sttProvider: (process.env.STT_PROVIDER?.trim() || 'auto').toLowerCase(),
+  groqApiKey: process.env.GROQ_API_KEY?.trim() ?? '',
+  geminiApiKey: process.env.GEMINI_API_KEY?.trim() ?? '',
+  openaiApiKey: process.env.OPENAI_API_KEY?.trim() ?? '',
+  sttApiUrl: process.env.STT_API_URL?.trim() ?? '',
 };

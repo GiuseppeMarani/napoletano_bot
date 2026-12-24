@@ -13,28 +13,28 @@ export async function execute(interaction, { db }) {
     .setDescription('Tutti gli strumenti operativi per dominare Looty Bay e il deserto!')
     .addFields(
       {
+        name: '🧠 Voce & Ricerca Incrociata',
+        value: '• `/chiedi` — Risponde subito o incrocia 2–3 siti affidabili (`robrun.info`, `robrundatabase.com`, `igamemag.com`, Steam News)\n• `/voce entra | esci | stato | parla` — Bot in vocale con wakeword **"Napoletano"** e risposte parlate',
+        inline: false,
+      },
+      {
         name: '💣 Raid & Economia',
-        value: '• `/raid` — Calcolatore Decoder & tempi (tutti i 13 tipi di struttura/recinzione + preset fusibili)\n• `/guida prigione` — Calcola anni di prigione dal valore sequestrato',
+        value: '• `/raid` — Calcolatore Decoder & tempi (13 strutture/recinzioni + preset fusibili)\n• `/guida prigione` — Calcola anni di prigione dal valore sequestrato',
         inline: false,
       },
       {
         name: '🚨 Allarmi & Timer',
-        value: '• `/sos` — Lancia allarme raid base con bottoni *Sto arrivando!* / *Cessato allarme*\n• `/timer` — Countdown live per Wipe settimanale e Sit-Down (ora italiana)',
+        value: '• `/sos` — Allarme raid base con bottoni *Sto arrivando!* / *Cessato allarme*\n• `/timer` — Countdown live per Wipe settimanale e Sit-Down (ora italiana)',
         inline: false,
       },
       {
         name: '👥 Organizzazione Clan NAPL',
-        value: '• `/clan registra | profilo | roster | rimuovi` — Schede membri (IGN, rango, anni prigione, plot)\n• `/party` — Crea un party rapido da 3 giocatori con bottoni\n• `/guerra` — Roster 3v3 / 6v6 / 12v12 con titolari e riserve',
+        value: '• `/clan registra | profilo | roster | rimuovi` — Schede membri\n• `/party` — Party rapido da 3 giocatori con bottoni\n• `/guerra` — Roster 3v3 / 6v6 / 12v12 con titolari e riserve',
         inline: false,
       },
       {
-        name: '📘 Guide & Stato Live',
-        value: '• `/guida rapina | armi | armature | argomento` — Database rapido e mappe\n• `/stato` — Giocatori online su Steam + ultime patch notes',
-        inline: false,
-      },
-      {
-        name: '⚙️ Admin Server',
-        value: '• `/setup mostra | canali | wipe | stile` — Imposta canali automatici, ruolo clan, ora wipe e stile Napoletano/Serio',
+        name: '📘 Guide, Stato & Admin',
+        value: '• `/guida rapina | armi | armature | argomento` — Database rapido\n• `/stato` — Giocatori online su Steam + ultime patch notes\n• `/setup mostra | canali | wipe | stile` — Configurazione admin',
         inline: false,
       },
     );

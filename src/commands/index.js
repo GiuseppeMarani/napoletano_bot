@@ -7,6 +7,8 @@ import * as party from './party.js';
 import * as guerra from './guerra.js';
 import * as guida from './guida.js';
 import * as stato from './stato.js';
+import * as chiedi from './chiedi.js';
+import * as voce from './voce.js';
 import * as aiuto from './aiuto.js';
 
 export const commands = [
@@ -19,6 +21,8 @@ export const commands = [
   guerra,
   guida,
   stato,
+  chiedi,
+  voce,
   aiuto,
 ];
 

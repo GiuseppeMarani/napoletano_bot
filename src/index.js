@@ -4,6 +4,7 @@ import { commandsByName } from './commands/index.js';
 import { createDatabase } from './db/database.js';
 import { handleButtonInteraction } from './interactions/buttons.js';
 import { startScheduler } from './services/scheduler.js';
+import { disconnectAllVoice } from './services/voiceService.js';
 
 if (!config.discordToken) {
   console.error('❌ DISCORD_TOKEN non configurato. Copia .env.example in .env e inserisci il token del bot.');
@@ -13,7 +14,7 @@ if (!config.discordToken) {
 const db = createDatabase(config.dbPath);
 
 const client = new Client({
-  intents: [GatewayIntentBits.Guilds],
+  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
 });
 
 let stopScheduler = null;
@@ -77,6 +78,7 @@ async function shutdown(signal) {
   console.log(`\n🛑 Ricevuto ${signal}, arresto ordinato in corso...`);
   try {
     stopScheduler?.();
+    disconnectAllVoice();
     await client.destroy();
     db.close();
   } catch (err) {
