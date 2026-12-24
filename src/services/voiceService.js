@@ -1032,7 +1032,7 @@ export async function joinGuildVoice({
 
   const settings = db.getGuildSettings(guildId);
   const style = getStyle(settings.style);
-  if (!silentJoin) {
+  if (!silentJoin && settings.join_greeting === 1) {
     const channelObj = workerGuild.channels.cache.get(voiceChannelId);
     const humanIds = channelObj?.members
       ? [...channelObj.members.values()].filter((m) => !m?.user?.bot).map((m) => m.id)

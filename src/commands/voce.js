@@ -55,6 +55,17 @@ export const data = new SlashCommandBuilder()
           .setDescription('True = entra da solo appena c\'è 1 persona, False = solo con /voce entra')
           .setRequired(true),
       ),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('saluto')
+      .setDescription('Attiva o disattiva il saluto vocale appena il bot entra nel canale (default: disattivo)')
+      .addBooleanOption((opt) =>
+        opt
+          .setName('attivo')
+          .setDescription('True = saluta quando entra nel canale, False = entra in silenzio')
+          .setRequired(true),
+      ),
   );
 
 export async function execute(interaction, { db, config }) {
@@ -221,6 +232,27 @@ export async function execute(interaction, { db, config }) {
       content: enabled
         ? `✅ **Auto-ingresso vocale ATTIVO:** appena entra almeno 1 persona in un canale vocale (fino a **${config.autoVoiceMaxChannels ?? 4}** canali insieme), un worker entra da solo e esce quando il canale si svuota.`
         : '⚪ **Auto-ingresso vocale DISATTIVO:** da ora i bot entrano solo con `/voce entra`.',
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  if (sub === 'saluto') {
+    const isManager = interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
+    if (!isManager) {
+      await interaction.reply({
+        content: 'Solo chi ha il permesso **Gestisci Server** può cambiare il saluto vocale.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const enabled = interaction.options.getBoolean('attivo', true);
+    db.upsertGuildSettings(interaction.guildId, { join_greeting: enabled ? 1 : 0 });
+    await interaction.reply({
+      content: enabled
+        ? '✅ **Saluto vocale ATTIVO:** appena il bot entra in un canale pronuncerà una frase di saluto.'
+        : '🔇 **Saluto vocale DISATTIVO:** da ora il bot entra sempre in silenzio.',
       flags: MessageFlags.Ephemeral,
     });
   }

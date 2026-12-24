@@ -355,6 +355,7 @@ test('database: full SQLite CRUD lifecycle in memory', () => {
     assert.equal(defaults.region, 'EU');
     assert.equal(defaults.tts_voice, DEFAULT_TTS_VOICE);
     assert.equal(defaults.auto_voice, 1);
+    assert.equal(defaults.join_greeting, 0);
 
     const updated = db.upsertGuildSettings('g1', {
       style: 'serio',
@@ -364,11 +365,13 @@ test('database: full SQLite CRUD lifecycle in memory', () => {
       alerts_channel_id: 'ch1',
       tts_voice: 'it-IT-DiegoNeural',
       auto_voice: 0,
+      join_greeting: 1,
     });
     assert.equal(updated.style, 'serio');
     assert.equal(updated.server_name, 'EU-07');
     assert.equal(updated.tts_voice, 'it-IT-DiegoNeural');
     assert.equal(updated.auto_voice, 0);
+    assert.equal(updated.join_greeting, 1);
     assert.equal(db.listConfiguredGuilds().length, 1);
 
     db.upsertMember({ guildId: 'g1', userId: 'u1', ign: 'Gennaro', rank: 'Leader', jailYears: 120, district: 'Highlands' });

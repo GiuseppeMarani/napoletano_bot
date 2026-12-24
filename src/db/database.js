@@ -46,7 +46,8 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
       last_wipe_alert_key TEXT,
       tts_voice TEXT NOT NULL DEFAULT 'it-IT-GiuseppeMultilingualNeural',
       tts_rate TEXT NOT NULL DEFAULT '+0%',
-      auto_voice INTEGER NOT NULL DEFAULT 1
+      auto_voice INTEGER NOT NULL DEFAULT 1,
+      join_greeting INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS clan_members (
@@ -235,6 +236,9 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
   if (!cols.some((c) => c.name === 'auto_voice')) {
     db.exec('ALTER TABLE guild_settings ADD COLUMN auto_voice INTEGER NOT NULL DEFAULT 1;');
   }
+  if (!cols.some((c) => c.name === 'join_greeting')) {
+    db.exec('ALTER TABLE guild_settings ADD COLUMN join_greeting INTEGER NOT NULL DEFAULT 0;');
+  }
 
   const DEFAULT_SETTINGS = (guildId) => ({
     guild_id: guildId,
@@ -254,6 +258,7 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
     tts_voice: DEFAULT_TTS_VOICE,
     tts_rate: '+0%',
     auto_voice: 1,
+    join_greeting: 0,
   });
 
   const ALLOWED_SETTINGS_KEYS = new Set([
@@ -273,6 +278,7 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
     'tts_voice',
     'tts_rate',
     'auto_voice',
+    'join_greeting',
   ]);
 
   const stmtGetSettings = db.prepare('SELECT * FROM guild_settings WHERE guild_id = ?');
@@ -281,8 +287,8 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
     INSERT INTO guild_settings (
       guild_id, style, region, server_name, wipe_weekday, wipe_hour_utc, wipe_minute_utc,
       alerts_channel_id, sos_channel_id, patch_channel_id, clan_role_id,
-      last_patch_gid, last_sitdown_alert_key, last_wipe_alert_key, tts_voice, tts_rate, auto_voice
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      last_patch_gid, last_sitdown_alert_key, last_wipe_alert_key, tts_voice, tts_rate, auto_voice, join_greeting
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(guild_id) DO UPDATE SET
       style = excluded.style,
       region = excluded.region,
@@ -299,7 +305,8 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
       last_wipe_alert_key = excluded.last_wipe_alert_key,
       tts_voice = excluded.tts_voice,
       tts_rate = excluded.tts_rate,
-      auto_voice = excluded.auto_voice
+      auto_voice = excluded.auto_voice,
+      join_greeting = excluded.join_greeting
   `);
 
   const stmtUpsertMember = db.prepare(`
@@ -552,6 +559,7 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
         next.tts_voice || DEFAULT_TTS_VOICE,
         next.tts_rate || '+0%',
         next.auto_voice === 0 ? 0 : 1,
+        next.join_greeting === 1 ? 1 : 0,
       );
       return this.getGuildSettings(guildId);
     },
