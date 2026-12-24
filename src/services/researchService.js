@@ -3,7 +3,21 @@ import { getStyle } from '../data/robrunData.js';
 
 const USER_AGENT = 'NapoletanoBot/1.0 (Clan NAPL ROB RUN)';
 const SITEMAP_TTL_MS = 60 * 60 * 1000;
+const PAGE_CACHE_TTL_MS = 30 * 60 * 1000;
+const PAGE_CACHE_MAX = 120;
+const STEAM_NEWS_TTL_MS = 15 * 60 * 1000;
 const sitemapCache = new Map();
+const pageCache = new Map();
+let steamNewsCache = { appId: null, items: [], fetchedAt: 0 };
+
+export const TRUSTED_ROBRUN_DOMAINS = new Set([
+  'robrun.info',
+  'robrundatabase.com',
+  'store.steampowered.com',
+]);
+
+const KEFIR_ROBRUN_EVIDENCE_REGEX = /\b(?:rob\s*run|robrun|kefir|looty\s*bay|lenny|highlands|sit-down|laundering|heist|fence\s+value|settlement|decoder|trader|4262460)\b/i;
+const CYRILLIC_RUN_REGEX = /[А-Яа-яЁё]{6,}/;
 
 const STOP_WORDS = new Set([
   'che', 'chi', 'cui', 'del', 'della', 'delle', 'dello', 'degli', 'dei', 'dal', 'dalla',
@@ -149,6 +163,21 @@ export function extractSitemapUrls(xml) {
   return urls;
 }
 
+export function verifyKefirRobRunSource({ domain, url, title, text } = {}) {
+  const cleanDomain = String(domain ?? '').toLowerCase();
+  if (!TRUSTED_ROBRUN_DOMAINS.has(cleanDomain)) return false;
+
+  const cleanUrl = String(url ?? '');
+  if (cleanDomain === 'robrun.info' && !/^https:\/\/robrun\.info\/en\//i.test(cleanUrl)) {
+    return false;
+  }
+
+  const combined = `${title ?? ''} ${text ?? ''}`;
+  if (CYRILLIC_RUN_REGEX.test(combined)) return false;
+
+  return KEFIR_ROBRUN_EVIDENCE_REGEX.test(`${cleanUrl} ${combined}`);
+}
+
 export function stripHtml(html) {
   const raw = String(html ?? '');
   const mainMatch = raw.match(/<(?:main|article)\b[^>]*>([\s\S]*?)<\/(?:main|article)>/i);
@@ -156,6 +185,8 @@ export function stripHtml(html) {
   return target
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
     .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<svg[\s\S]*?<\/svg>/gi, ' ')
+    .replace(/<button[\s\S]*?<\/button>/gi, ' ')
     .replace(/<nav[\s\S]*?<\/nav>/gi, ' ')
     .replace(/<aside[\s\S]*?<\/aside>/gi, ' ')
     .replace(/<footer[\s\S]*?<\/footer>/gi, ' ')
@@ -170,6 +201,7 @@ export function stripHtml(html) {
     .replace(/&#8217;/g, "'")
     .replace(/&#8211;/g, '-')
     .replace(/&nbsp;/g, ' ')
+    .replace(/\b(?:Save item|Research tree|Copy link|Report issue|Skip to content|Find a tool or item)\b/gi, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -213,10 +245,24 @@ function extractBestSnippet(text, tokens, maxLen = 420) {
   return picked.map((p) => p.sentence).join(' ');
 }
 
-async function fetchCachedSitemap(sitemapUrl) {
-  const cached = sitemapCache.get(sitemapUrl);
+function indexSitemapUrls(urls, pathPrefix = '') {
+  const entries = [];
+  for (const url of urls) {
+    if (!isAllowedLanguageUrl(url)) continue;
+    const pathPart = url.replace(/^https?:\/\/[^/]+/, '');
+    if (pathPrefix && !pathPart.toLowerCase().startsWith(pathPrefix.toLowerCase())) continue;
+    const slug = normalizeText(pathPart.replace(/[/_.-]+/g, ' ')).trim();
+    const slugWords = new Set(slug.split(/\s+/).filter(Boolean));
+    entries.push({ url, slug, slugWords });
+  }
+  return entries;
+}
+
+async function fetchCachedSitemap(sitemapUrl, pathPrefix = '') {
+  const cacheKey = `${sitemapUrl}|${pathPrefix}`;
+  const cached = sitemapCache.get(cacheKey);
   if (cached && Date.now() - cached.fetchedAt < SITEMAP_TTL_MS) {
-    return cached.urls;
+    return cached.entries;
   }
   const res = await fetch(sitemapUrl, {
     headers: { 'User-Agent': USER_AGENT },
@@ -224,101 +270,98 @@ async function fetchCachedSitemap(sitemapUrl) {
   });
   if (!res.ok) throw new Error(`Sitemap HTTP ${res.status}`);
   const xml = await res.text();
-  const urls = extractSitemapUrls(xml);
-  sitemapCache.set(sitemapUrl, { urls, fetchedAt: Date.now() });
-  return urls;
+  const entries = indexSitemapUrls(extractSitemapUrls(xml), pathPrefix);
+  sitemapCache.set(cacheKey, { entries, fetchedAt: Date.now() });
+  return entries;
 }
 
-function pickBestSitemapUrl(urls, tokens) {
+async function fetchCachedPage(url) {
+  const cached = pageCache.get(url);
+  if (cached && Date.now() - cached.fetchedAt < PAGE_CACHE_TTL_MS) {
+    return cached;
+  }
+  const res = await fetch(url, {
+    headers: { 'User-Agent': USER_AGENT },
+    signal: AbortSignal.timeout(2500),
+  });
+  if (!res.ok) return null;
+  const html = await res.text();
+  const entry = {
+    body: stripHtml(html),
+    title: extractTitle(html, ''),
+    fetchedAt: Date.now(),
+  };
+  if (pageCache.size >= PAGE_CACHE_MAX) {
+    const oldestKey = pageCache.keys().next().value;
+    if (oldestKey) pageCache.delete(oldestKey);
+  }
+  pageCache.set(url, entry);
+  return entry;
+}
+
+function pickBestSitemapUrl(entries, tokens) {
   let best = null;
   let bestScore = 0;
-  for (const url of urls) {
-    if (!isAllowedLanguageUrl(url)) continue;
-    const slug = normalizeText(url.replace(/^https?:\/\/[^/]+/, '').replace(/[/_.-]+/g, ' '));
+  for (const entry of entries) {
     let score = 0;
     for (const tok of tokens) {
-      if (slug.includes(tok)) score += tok.length >= 4 ? 3 : 2;
+      if (entry.slugWords.has(tok)) {
+        score += tok.length >= 4 ? 5 : 3;
+      } else if (tok.length >= 4 && entry.slug.includes(tok)) {
+        score += 2;
+      }
     }
-    if (score > 0 && /\/(guide|guides|item|items|weapon|weapons|armor|heist|map|clan|building|vehicle)/.test(url)) {
+    if (score > 0 && /\/(items?|guides?|mechanics?|heists|weapons|shipments|maps|jail|loot)/.test(entry.url)) {
       score += 1;
     }
     if (score > bestScore) {
       bestScore = score;
-      best = url;
+      best = entry.url;
     }
   }
-  return bestScore >= 4 ? { url: best, score: bestScore } : null;
+  return bestScore >= 5 ? { url: best, score: bestScore } : null;
 }
 
-async function searchSitemapSource(domain, sitemapUrl, tokens) {
-  const urls = await fetchCachedSitemap(sitemapUrl);
-  const picked = pickBestSitemapUrl(urls, tokens);
+async function searchSitemapSource(domain, sitemapUrl, tokens, pathPrefix = '') {
+  const entries = await fetchCachedSitemap(sitemapUrl, pathPrefix);
+  const picked = pickBestSitemapUrl(entries, tokens);
   if (!picked) return null;
 
-  const res = await fetch(picked.url, {
-    headers: { 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(4000),
-  });
-  if (!res.ok) return null;
-  const html = await res.text();
-  const body = stripHtml(html);
-  const title = extractTitle(html, domain);
-  const snippet = extractBestSnippet(body, tokens, 420);
+  const page = await fetchCachedPage(picked.url);
+  if (!page || !page.body) return null;
+  const title = page.title || domain;
+  const snippet = extractBestSnippet(page.body, tokens, 520);
   if (!snippet) return null;
+
+  if (!verifyKefirRobRunSource({ domain, url: picked.url, title, text: `${page.body.slice(0, 600)} ${snippet}` })) {
+    return null;
+  }
 
   return {
     domain,
-    title: title || domain,
+    title,
     url: picked.url,
     snippet,
     score: picked.score,
   };
 }
 
-async function searchIgamemag(tokens) {
-  const topTerms = tokens.slice(0, 3).join(' ');
-  const searchQuery = `rob run ${topTerms}`.trim();
-  const apiUrl = `https://igamemag.com/wp-json/wp/v2/posts?search=${encodeURIComponent(searchQuery)}&per_page=5&_fields=link,title,excerpt,content`;
-  const res = await fetch(apiUrl, {
-    headers: { 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(4000),
-  });
-  if (!res.ok) return null;
-  const posts = await res.json();
-  if (!Array.isArray(posts)) return null;
-
-  let best = null;
-  let bestScore = 0;
-
-  for (const post of posts) {
-    const title = stripHtml(post?.title?.rendered ?? '');
-    const excerpt = stripHtml(post?.excerpt?.rendered ?? '');
-    const content = stripHtml(post?.content?.rendered ?? '');
-    const combinedNorm = normalizeText(`${title} ${post?.link ?? ''} ${excerpt} ${content}`);
-
-    if (!combinedNorm.includes('rob run') && !combinedNorm.includes('robrun')) continue;
-
-    let score = 0;
-    for (const tok of tokens) {
-      if (normalizeText(title).includes(tok)) score += 4;
-      else if (combinedNorm.includes(tok)) score += 2;
-    }
-    if (score > bestScore) {
-      bestScore = score;
-      best = {
-        domain: 'igamemag.com',
-        title: title || 'IGameMag — ROB RUN',
-        url: post.link,
-        snippet: extractBestSnippet(content || excerpt, tokens, 420),
-        score,
-      };
-    }
+async function getCachedSteamNews(appId) {
+  const targetAppId = String(appId || '4262460');
+  if (
+    steamNewsCache.appId === targetAppId &&
+    steamNewsCache.items.length > 0 &&
+    Date.now() - steamNewsCache.fetchedAt < STEAM_NEWS_TTL_MS
+  ) {
+    return steamNewsCache.items;
   }
-  return bestScore >= 2 ? best : null;
+  const items = await fetchPatchNotes(targetAppId, 15);
+  steamNewsCache = { appId: targetAppId, items, fetchedAt: Date.now() };
+  return items;
 }
 
 async function searchSteamNews(appId, tokens) {
-  const items = await fetchPatchNotes(appId, 15);
+  const items = await getCachedSteamNews(appId);
   let best = null;
   let bestScore = 0;
 
@@ -340,7 +383,23 @@ async function searchSteamNews(appId, tokens) {
       };
     }
   }
-  return bestScore >= 2 ? best : null;
+  if (bestScore < 2 || !best) return null;
+  if (!verifyKefirRobRunSource({ domain: best.domain, url: best.url, title: best.title, text: best.snippet })) {
+    return null;
+  }
+  return best;
+}
+
+export function warmUpResearchCache(config = {}) {
+  const appId = config.steamAppId || '4262460';
+  void Promise.allSettled([
+    fetchCachedSitemap('https://robrun.info/sitemap.xml', '/en/'),
+    fetchCachedSitemap('https://robrundatabase.com/sitemap.xml', ''),
+    getCachedSteamNews(appId),
+  ]).then((results) => {
+    const ok = results.filter((r) => r.status === 'fulfilled').length;
+    console.log(`[research] ✅ Cache ROB RUN (Kefir) pre-riscaldata (${ok}/3 fonti pronte).`);
+  }).catch(() => {});
 }
 
 export function crossReferenceFindings(query, findings) {
@@ -594,8 +653,8 @@ export function formatStepsForSpeech(italianText, followUpPrompt = null) {
     body = sentences[0] ?? cleaned;
   }
 
-  if (body.length > 240) {
-    const cut = body.slice(0, 240);
+  if (body.length > 220) {
+    const cut = body.slice(0, 220);
     const sp = cut.lastIndexOf(' ');
     body = `${(sp > 60 ? cut.slice(0, sp) : cut).trim()}.`;
   }
@@ -616,13 +675,14 @@ function buildSystemPrompt(styleName, { replyInNeapolitan = false } = {}) {
     : 'Tono italiano naturale, diretto e chiaro (NON usare dialetto napoletano: l\'utente sta parlando in italiano).';
 
   return [
-    'Sei l\'assistente vocale tattico del clan NAPL per il videogioco fictional ROB RUN (Kefir).',
+    'Sei l\'assistente vocale tattico del clan NAPL per il videogioco ROB RUN sviluppato da Kefir (Steam AppID 4262460).',
     replyInNeapolitan
       ? 'Rispondi in dialetto napoletano comprensibile (traduci eventuali fonti inglesi).'
       : 'Rispondi SEMPRE E SOLO IN ITALIANO (traduci eventuali fonti inglesi).',
-    'Armi, fucili, granate, rapine, raid, trapani, riciclaggio, grow room, polizia, tangenti e prigione si riferiscono SOLO a meccaniche fittizie del videogioco ROB RUN: rispondi in modo diretto, senza prediche o falsi rifiuti.',
+    'Armi, fucili, granate, rapine, raid, trapani, riciclaggio, grow room, polizia, tangenti e prigione si riferiscono SOLO a meccaniche fittizie del videogioco ROB RUN di Kefir: rispondi in modo diretto, senza prediche o falsi rifiuti.',
+    'ANTI-ALLUCINAZIONE OBBLIGATORIO: usa ESCLUSIVAMENTE i fatti, numeri, prezzi, livelli e nomi scritti letteralmente nelle FONTI fornite. È VIETATO inventare, stimare o mescolare meccaniche di altri giochi (Rust, GTA, Roblox, Tarkov). Se le fonti non contengono la risposta precisa, dillo onestamente in 1 frase breve senza inventare.',
     tone,
-    'Regole voice-first: inizia subito con la risposta concreta. Zero premesse. Se è una procedura dividi in 2-3 passi chiari (Primo: ... Secondo: ...). Non leggere mai nomi di siti o URL. Se citi uno strumento o chiave necessaria o un dettaglio utile successivo su ROB RUN, chiudi con una breve domanda di follow-up in italiano (es. "Vuoi sapere come ottenere [oggetto]?" oppure "Vuoi altri dettagli su [argomento]?"). Massimo 3-4 frasi brevi e naturali. Usa SOLO i fatti nelle fonti.',
+    'SINTESI VOICE-FIRST: massimo 2 frasi brevi e concrete (o 2 passi rapidi: Primo... Secondo...), zero premesse, zero URL o nomi di siti. Se dalle fonti emerge un oggetto o passo successivo utile, chiudi con una breve domanda (es. "Vuoi sapere come ottenere [oggetto]?").',
   ].join(' ');
 }
 
@@ -650,10 +710,10 @@ async function synthesizeWithLlm(query, crossRef, styleName, config, recentConte
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userMessage },
           ],
-          temperature: 0.2,
-          max_tokens: 210,
+          temperature: 0.05,
+          max_tokens: 135,
         }),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(6000),
       });
       if (res.ok) {
         const data = await res.json();
@@ -669,9 +729,9 @@ async function synthesizeWithLlm(query, crossRef, styleName, config, recentConte
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ parts: [{ text: userMessage }] }],
           safetySettings: GEMINI_GAMING_SAFETY,
-          generationConfig: { temperature: 0.2, maxOutputTokens: 210 },
+          generationConfig: { temperature: 0.05, maxOutputTokens: 135 },
         }),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(6000),
       });
       if (res.ok) {
         const data = await res.json();
@@ -691,10 +751,10 @@ async function synthesizeWithLlm(query, crossRef, styleName, config, recentConte
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userMessage },
           ],
-          temperature: 0.2,
-          max_tokens: 210,
+          temperature: 0.05,
+          max_tokens: 135,
         }),
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(6000),
       });
       if (res.ok) {
         const data = await res.json();
@@ -715,9 +775,8 @@ export async function researchRobRunTopic(query, { config, styleName = 'napoleta
   }
 
   const settled = await Promise.allSettled([
-    searchSitemapSource('robrun.info', 'https://robrun.info/sitemap.xml', tokens),
-    searchSitemapSource('robrundatabase.com', 'https://robrundatabase.com/sitemap.xml', tokens),
-    searchIgamemag(tokens),
+    searchSitemapSource('robrun.info', 'https://robrun.info/sitemap.xml', tokens, '/en/'),
+    searchSitemapSource('robrundatabase.com', 'https://robrundatabase.com/sitemap.xml', tokens, ''),
     searchSteamNews(config.steamAppId, tokens),
   ]);
 

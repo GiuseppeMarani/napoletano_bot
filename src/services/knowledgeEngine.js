@@ -67,6 +67,13 @@ function buildQuickReply(title, text, isNapl, followUp = null) {
   };
 }
 
+const ROB_RUN_QUERY_REGEX = /\b(?:rob\s*run|robrun|kefir|looty|highlands|lenny|sit-down|sit down|wipe|raid\w*|decoder\w*|fusibil\w*|fuse\w*|trapano|drill\w*|keycard\w*|jammer\w*|glass cutter|tagliavetro|master key|smuggler|laundering|ricicl\w*|collection\w*|wanted|tangente|prigione|jail|tatuagg\w*|badge\w*|distintiv\w*|armatur\w*|steel plate\w*|bastion|mansion|villa|small house|garage|warehouse|magazzino|grow room|serra|chem lab|laboratorio|trailer|roulotte|recinzione|fence|banca|caveau|grand hotel|buletti|art gallery|galleria|gioielleri\w*|cassaforte|casseforti|rapin\w*|polizi\w*|sbirr\w*|clan|distrett\w*|governatore|trade laptop|usb|allarme|arma|armi|fucil\w*|pistol\w*|granat\w*|auto|macchina|veicol\w*|elicotter\w*|yacht|loot\w*|bottino|base|lotto|settlement|vendor|trader|shipment\w*|spedizion\w*|roulette|craft\w*|sblocc\w*|npc|boss|mappa|server|patch|update|bottat\w*|cheater\w*|hackerar\w*|spada|item\w*|oggett\w*|scheda|chiave)\b/i;
+
+export function isRobRunGameQuery(rawQuery, recentContext = '') {
+  const norm = normalizeItalianGamingSlang(`${rawQuery ?? ''} ${recentContext ?? ''}`);
+  return ROB_RUN_QUERY_REGEX.test(norm);
+}
+
 function getCached(key) {
   const entry = answerCache.get(key);
   if (!entry) return null;
@@ -577,8 +584,28 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
     replyInNeapolitan: useNeapolitan,
   });
 
-  // 4. Smart general LLM fallback when web cross-ref finds 0 sources and an LLM key exists
+  // 4. Anti-hallucination gate: NEVER let an ungrounded LLM invent facts about ROB RUN (Kefir)!
   if (web.sources.length === 0) {
+    if (isRobRunGameQuery(rawQuery, recentContext)) {
+      const honestReply = useNeapolitan
+        ? "Uagliò, nun agg trovato dati verificati ncopp'a ROB RUN 'e Kefir pe' chesta domanda e nun voglio inventà fesserie. Dimm' 'o nomme preciso dell'oggetto o d''a zona."
+        : "Non ho trovato dati verificati su ROB RUN di Kefir per questa domanda, quindi preferisco non inventare. Dimmi il nome esatto dell'oggetto o della meccanica.";
+      const result = {
+        sourceType: 'web_crossref',
+        title: `Dati non trovati — "${rawQuery.slice(0, 60)}"`,
+        answerText: honestReply,
+        speechText: cleanSpeechText(honestReply),
+        confidence: 'bassa',
+        confidenceLabel: '🔴 Nessuna fonte ROB RUN (Kefir) verificata — risposta non inventata',
+        sources: [],
+        followUp: null,
+        usedLlm: false,
+        replyInNeapolitan: useNeapolitan,
+      };
+      recordChannelTurn(sessionKey, rawQuery, result.speechText);
+      return result;
+    }
+
     const llmReply = await answerGeneralWithLlm(rawQuery, {
       config,
       styleName,

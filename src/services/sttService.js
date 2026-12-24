@@ -99,13 +99,52 @@ export function pcm48kStereoToFloat32_16kMono(pcmBuffer) {
 
 /**
  * Downsamples Discord 48kHz stereo S16LE PCM to 16kHz mono S16LE WAV (44-byte RIFF header).
+ * When trimSilence is true, trims leading/trailing dead silence while keeping 90ms padding
+ * so cloud STT uploads are smaller and faster.
  */
-export function pcm48kStereoToWav16kMono(pcmBuffer) {
+export function pcm48kStereoToWav16kMono(pcmBuffer, { trimSilence = false } = {}) {
   const inputFrames = Math.floor(pcmBuffer.length / 4);
   const ratio = 3;
   const outputSamples = Math.floor(inputFrames / ratio);
-  const dataSize = outputSamples * 2;
+  const mono = new Int16Array(outputSamples);
 
+  for (let i = 0; i < outputSamples; i++) {
+    let sum = 0;
+    const baseFrame = i * ratio;
+    for (let k = 0; k < ratio; k++) {
+      const offset = (baseFrame + k) * 4;
+      const left = pcmBuffer.readInt16LE(offset);
+      const right = pcmBuffer.readInt16LE(offset + 2);
+      sum += (left + right) * 0.5;
+    }
+    mono[i] = Math.max(-32768, Math.min(32767, Math.round(sum / ratio)));
+  }
+
+  let start = 0;
+  let end = outputSamples;
+  if (trimSilence && outputSamples > 4800) {
+    const threshold = 220;
+    const pad = 1440; // 90ms @ 16kHz
+    let firstActive = -1;
+    let lastActive = -1;
+    for (let i = 0; i < outputSamples; i++) {
+      if (Math.abs(mono[i]) >= threshold) {
+        if (firstActive === -1) firstActive = i;
+        lastActive = i;
+      }
+    }
+    if (firstActive !== -1 && lastActive >= firstActive) {
+      const s = Math.max(0, firstActive - pad);
+      const e = Math.min(outputSamples, lastActive + 1 + pad);
+      if (e - s >= 4800) {
+        start = s;
+        end = e;
+      }
+    }
+  }
+
+  const count = end - start;
+  const dataSize = count * 2;
   const wav = Buffer.alloc(44 + dataSize);
   wav.write('RIFF', 0);
   wav.writeUInt32LE(36 + dataSize, 4);
@@ -121,17 +160,8 @@ export function pcm48kStereoToWav16kMono(pcmBuffer) {
   wav.write('data', 36);
   wav.writeUInt32LE(dataSize, 40);
 
-  for (let i = 0; i < outputSamples; i++) {
-    let sum = 0;
-    const baseFrame = i * ratio;
-    for (let k = 0; k < ratio; k++) {
-      const offset = (baseFrame + k) * 4;
-      const left = pcmBuffer.readInt16LE(offset);
-      const right = pcmBuffer.readInt16LE(offset + 2);
-      sum += (left + right) * 0.5;
-    }
-    const sample = Math.max(-32768, Math.min(32767, Math.round(sum / ratio)));
-    wav.writeInt16LE(sample, 44 + i * 2);
+  for (let i = 0; i < count; i++) {
+    wav.writeInt16LE(mono[start + i], 44 + i * 2);
   }
 
   return wav;
@@ -197,13 +227,14 @@ async function transcribeWithOpenAiCompat(url, apiKey, model, wavBuffer) {
   form.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'audio.wav');
   form.append('model', model);
   form.append('language', 'it');
+  form.append('temperature', '0');
   form.append('prompt', WHISPER_PROMPT);
 
   const res = await fetch(url, {
     method: 'POST',
     headers: { Authorization: `Bearer ${apiKey}` },
     body: form,
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(10000),
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
@@ -301,7 +332,7 @@ export async function transcribePcmAudio(pcmBuffer, config = {}) {
   if (provider === 'local') {
     return transcribeWithLocalWhisper(pcmBuffer, config);
   }
-  const wav = pcm48kStereoToWav16kMono(pcmBuffer);
+  const wav = pcm48kStereoToWav16kMono(pcmBuffer, { trimSilence: true });
   try {
     return await transcribeAudioWav(wav, config);
   } catch (err) {

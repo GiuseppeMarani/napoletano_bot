@@ -14,10 +14,10 @@ import { findBestVoiceChannel, findRelativeVoiceChannel, scoreFuzzyMatch } from 
 import { parseVoiceAction, looksLikeVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
 import { parseWorkerTokens } from '../src/config.js';
 import { ChannelType } from 'discord.js';
-import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, extractTrailingQuestion, formatStepsForSpeech, isAllowedLanguageUrl, stripHtml } from '../src/services/researchService.js';
+import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, extractTrailingQuestion, formatStepsForSpeech, isAllowedLanguageUrl, stripHtml, verifyKefirRobRunSource } from '../src/services/researchService.js';
 import { buildFollowUpContextTokens, buildQueryFromFollowUpPrompt, evaluateFollowUpReply } from '../src/services/followUpMatcher.js';
 import { detectNeapolitan, normalizeNeapolitanToItalian } from '../src/services/neapolitanService.js';
-import { matchLocalKnowledge, normalizeItalianGamingSlang } from '../src/services/knowledgeEngine.js';
+import { isRobRunGameQuery, matchLocalKnowledge, normalizeItalianGamingSlang } from '../src/services/knowledgeEngine.js';
 import { createDatabase } from '../src/db/database.js';
 import { commands } from '../src/commands/index.js';
 
@@ -770,6 +770,78 @@ test('neapolitanService: detects dialect strictly when sure, understands queries
     kind: 'negative',
     resolvedQuery: null,
   });
+});
+
+test('anti-hallucination & latency: Kefir ROB RUN source filter, game query gate, WAV silence trim', () => {
+  // Trusted Kefir ROB RUN sources pass
+  assert.equal(verifyKefirRobRunSource({
+    domain: 'robrun.info',
+    url: 'https://robrun.info/en/guides/building-plan/',
+    title: 'Building plan · ROB RUN Info',
+    text: 'Safes and furniture in Lenny Tree.',
+  }), true);
+  assert.equal(verifyKefirRobRunSource({
+    domain: 'robrundatabase.com',
+    url: 'https://www.robrundatabase.com/items/mini-drill',
+    title: 'Mini Drill — ROB RUN Database',
+    text: 'Fence value $7,200. Settlement Lvl II.',
+  }), true);
+  assert.equal(verifyKefirRobRunSource({
+    domain: 'store.steampowered.com',
+    url: 'https://steamstore-a.akamaihd.net/news/externalpost/4262460',
+    title: 'Update',
+    text: 'Fixed decoder timing on ROB RUN.',
+  }), true);
+
+  // Russian root URLs, Cyrillic text, non-whitelisted domains, unrelated games MUST fail
+  assert.equal(verifyKefirRobRunSource({
+    domain: 'robrun.info',
+    url: 'https://robrun.info/guides/building-plan/',
+    title: 'План строения · ROB RUN Инфо',
+    text: 'Сейфы и мебель в игре.',
+  }), false);
+  assert.equal(verifyKefirRobRunSource({
+    domain: 'robrun.info',
+    url: 'https://robrun.info/en/guides/test/',
+    title: 'Test',
+    text: 'План строения сейфы и мебель',
+  }), false);
+  assert.equal(verifyKefirRobRunSource({
+    domain: 'igamemag.com',
+    url: 'https://igamemag.com/slay-the-spire-2/',
+    title: 'Slay the Spire 2',
+    text: 'Malware in workshop mods.',
+  }), false);
+  assert.equal(verifyKefirRobRunSource({
+    domain: 'robrundatabase.com',
+    url: 'https://www.robrundatabase.com/about',
+    title: 'About',
+    text: 'Completely unrelated page with no keywords.',
+  }), false);
+
+  // Game query gate blocks ungrounded LLM memory on ROB RUN questions
+  assert.equal(isRobRunGameQuery('quanto costa il mini drill?'), true);
+  assert.equal(isRobRunGameQuery('come funziona il grow room su rob run?'), true);
+  assert.equal(isRobRunGameQuery("dove trovo l'elicottero?"), true);
+  assert.equal(isRobRunGameQuery('chi ha inventato la pizza?'), false);
+
+  // WAV silence trimming reduces upload size when trimSilence: true while preserving default behavior
+  const totalFrames = 48000 * 2; // 2s @ 48kHz stereo
+  const paddedPcm = Buffer.alloc(totalFrames * 4);
+  // Active tone only from 0.7s to 1.2s (0.5s speech inside 2.0s buffer)
+  const startFrame = Math.floor(48000 * 0.7);
+  const endFrame = Math.floor(48000 * 1.2);
+  for (let i = startFrame; i < endFrame; i++) {
+    const val = (i % 2 === 0 ? 1500 : -1500);
+    paddedPcm.writeInt16LE(val, i * 4);
+    paddedPcm.writeInt16LE(val, i * 4 + 2);
+  }
+  const fullWav = pcm48kStereoToWav16kMono(paddedPcm);
+  const trimmedWav = pcm48kStereoToWav16kMono(paddedPcm, { trimSilence: true });
+  assert.equal(fullWav.length, 44 + 32000 * 2);
+  assert.ok(trimmedWav.length < fullWav.length * 0.6, `Expected trimmed WAV (${trimmedWav.length}) < 60% of full (${fullWav.length})`);
+  assert.equal(trimmedWav.toString('ascii', 0, 4), 'RIFF');
+  assert.equal(trimmedWav.toString('ascii', 8, 12), 'WAVE');
 });
 
 test('commands: all 12 slash commands are valid and satisfy Discord limits', () => {

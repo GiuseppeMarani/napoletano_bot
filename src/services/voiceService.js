@@ -30,11 +30,11 @@ import { COLORS, createBaseEmbed, truncate } from '../utils/embeds.js';
 // Strictly keyed by voiceChannelId so every voice channel has an isolated session
 const sessions = new Map();
 const lastGreetingByGuild = new Map();
-const MIN_PCM_BYTES = Math.floor(48000 * 4 * 0.30);
+const MIN_PCM_BYTES = Math.floor(48000 * 4 * 0.24);
 const MAX_PCM_BYTES = Math.floor(48000 * 4 * 12);
 const FOLLOW_UP_WINDOW_MS = 25_000;
 const SPEAKING_FOLLOW_UP_GRACE_MS = 60_000;
-const TRIGGER_COOLDOWN_MS = 2_000;
+const TRIGGER_COOLDOWN_MS = 1_200;
 
 function getSessionVoice(session) {
   const settings = session.db.getGuildSettings(session.guildId);
@@ -461,7 +461,7 @@ function attachReceiverListener(session) {
     const opusStream = connection.receiver.subscribe(userId, {
       end: {
         behavior: EndBehaviorType.AfterSilence,
-        duration: 550,
+        duration: 380,
       },
     });
 

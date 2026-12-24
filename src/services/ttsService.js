@@ -26,7 +26,7 @@ export const ITALIAN_VOICES = {
   },
 };
 
-export function cleanSpeechText(text, maxLen = 480) {
+export function cleanSpeechText(text, maxLen = 340) {
   const cleaned = String(text ?? '')
     .replace(/https?:\/\/\S+/g, '')
     .replace(/[*_`~#>|]+/g, ' ')
@@ -65,84 +65,76 @@ export function splitTtsChunks(text, maxLen = 180) {
   return chunks;
 }
 
-export async function synthesizeEdgeMp3Buffer(text, voiceName = DEFAULT_TTS_VOICE, rate = '+0%') {
-  const clean = cleanSpeechText(text, 560);
-  if (!clean) throw new Error('Testo vuoto per TTS neurale.');
+const EDGE_POOL_MAX_PER_VOICE = 2;
+const EDGE_POOL_IDLE_TTL_MS = 45_000;
+const edgeClientPool = new Map();
 
-  const resolvedVoice = ITALIAN_VOICES[voiceName]?.id || DEFAULT_TTS_VOICE;
-  const resolvedRate = /^[+-]\d{1,2}%$/.test(String(rate ?? '')) ? String(rate) : '+0%';
-  const cacheKey = `${resolvedVoice}:${resolvedRate}:${clean}`;
-  const cached = ttsMp3Cache.get(cacheKey);
-  if (cached) return cached;
+function getVoicePool(voiceName) {
+  let pool = edgeClientPool.get(voiceName);
+  if (!pool) {
+    pool = [];
+    edgeClientPool.set(voiceName, pool);
+  }
+  return pool;
+}
 
-  const tts = new MsEdgeTTS();
-
+function closeEdgeClient(tts) {
   try {
-    await tts.setMetadata(resolvedVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const { audioStream } = tts.toStream(clean, { rate: resolvedRate });
-
-    const buffer = await new Promise((resolve, reject) => {
-      const chunks = [];
-      const timer = setTimeout(() => {
-        audioStream.destroy?.();
-        reject(new Error('Timeout sintetizzazione vocale Edge TTS (8s)'));
-      }, 8000);
-      timer.unref?.();
-
-      audioStream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-      audioStream.on('end', () => {
-        clearTimeout(timer);
-        resolve(Buffer.concat(chunks));
-      });
-      audioStream.on('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-    });
-
-    if (buffer.length < 256) {
-      throw new Error('Audio Edge TTS vuoto o troppo corto.');
-    }
-    if (ttsMp3Cache.size >= TTS_CACHE_MAX) {
-      const oldestKey = ttsMp3Cache.keys().next().value;
-      if (oldestKey) ttsMp3Cache.delete(oldestKey);
-    }
-    ttsMp3Cache.set(cacheKey, buffer);
-    return buffer;
-  } finally {
-    try {
-      tts.close?.();
-    } catch {
-      // ignore close errors
-    }
+    tts?.close?.();
+  } catch {
+    // ignore close errors
   }
 }
 
-export async function fetchTtsMp3Buffers(text) {
-  const chunks = splitTtsChunks(text, 180);
-  const buffers = [];
-
-  for (const chunk of chunks) {
-    const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=it&client=tw-ob`;
-    const res = await fetch(url, {
-      headers: { 'User-Agent': 'Mozilla/5.0' },
-      signal: AbortSignal.timeout(8000),
-    });
-    if (!res.ok) {
-      throw new Error(`TTS fallback HTTP ${res.status}`);
-    }
-    const arrayBuf = await res.arrayBuffer();
-    buffers.push(Buffer.from(arrayBuf));
-  }
-
-  return buffers;
+async function createWarmEdgeClient(resolvedVoice) {
+  const tts = new MsEdgeTTS();
+  await tts.setMetadata(resolvedVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+  return { tts, createdAt: Date.now() };
 }
 
-export function createMp3AudioResource(mp3Buffers) {
+async function checkoutEdgeClient(resolvedVoice) {
+  const pool = getVoicePool(resolvedVoice);
+  const now = Date.now();
+  while (pool.length > 0) {
+    const entry = pool.pop();
+    if (now - entry.createdAt < EDGE_POOL_IDLE_TTL_MS) {
+      return { entry, reused: true };
+    }
+    closeEdgeClient(entry.tts);
+  }
+  const entry = await createWarmEdgeClient(resolvedVoice);
+  return { entry, reused: false };
+}
+
+function releaseEdgeClient(resolvedVoice, entry) {
+  if (!entry?.tts) return;
+  if (Date.now() - entry.createdAt >= EDGE_POOL_IDLE_TTL_MS) {
+    closeEdgeClient(entry.tts);
+    return;
+  }
+  const pool = getVoicePool(resolvedVoice);
+  if (pool.length >= EDGE_POOL_MAX_PER_VOICE) {
+    closeEdgeClient(entry.tts);
+    return;
+  }
+  pool.push(entry);
+}
+
+export function warmUpTts(voiceName = DEFAULT_TTS_VOICE) {
+  const resolvedVoice = ITALIAN_VOICES[voiceName]?.id || DEFAULT_TTS_VOICE;
+  const pool = getVoicePool(resolvedVoice);
+  if (pool.some((e) => Date.now() - e.createdAt < EDGE_POOL_IDLE_TTL_MS)) return;
+  void createWarmEdgeClient(resolvedVoice)
+    .then((entry) => releaseEdgeClient(resolvedVoice, entry))
+    .catch((err) => {
+      console.warn(`[tts] Pre-warm Edge TTS non riuscito (${err.message})`);
+    });
+}
+
+function spawnFfmpegMp3Stream() {
   if (!ffmpegPath) {
     throw new Error('ffmpeg-static non disponibile per la conversione audio.');
   }
-  const combined = Buffer.concat(mp3Buffers);
   const ffmpeg = spawn(
     ffmpegPath,
     [
@@ -168,6 +160,234 @@ export function createMp3AudioResource(mp3Buffers) {
   ffmpeg.stdin.on('error', () => {
     // Ignore EPIPE if stream terminates early
   });
+
+  return { ffmpeg, killFfmpeg };
+}
+
+function storeTtsCache(cacheKey, buffer) {
+  if (buffer.length < 256) return;
+  if (ttsMp3Cache.size >= TTS_CACHE_MAX) {
+    const oldestKey = ttsMp3Cache.keys().next().value;
+    if (oldestKey) ttsMp3Cache.delete(oldestKey);
+  }
+  ttsMp3Cache.set(cacheKey, buffer);
+}
+
+export async function synthesizeEdgeMp3Buffer(text, voiceName = DEFAULT_TTS_VOICE, rate = '+0%') {
+  const clean = cleanSpeechText(text, 560);
+  if (!clean) throw new Error('Testo vuoto per TTS neurale.');
+
+  const resolvedVoice = ITALIAN_VOICES[voiceName]?.id || DEFAULT_TTS_VOICE;
+  const resolvedRate = /^[+-]\d{1,2}%$/.test(String(rate ?? '')) ? String(rate) : '+0%';
+  const cacheKey = `${resolvedVoice}:${resolvedRate}:${clean}`;
+  const cached = ttsMp3Cache.get(cacheKey);
+  if (cached) return cached;
+
+  const { entry } = await checkoutEdgeClient(resolvedVoice);
+  let healthy = false;
+
+  try {
+    const { audioStream } = entry.tts.toStream(clean, { rate: resolvedRate });
+
+    const buffer = await new Promise((resolve, reject) => {
+      const chunks = [];
+      const timer = setTimeout(() => {
+        audioStream.destroy?.();
+        reject(new Error('Timeout sintetizzazione vocale Edge TTS (8s)'));
+      }, 8000);
+      timer.unref?.();
+
+      audioStream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+      audioStream.on('end', () => {
+        clearTimeout(timer);
+        resolve(Buffer.concat(chunks));
+      });
+      audioStream.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+
+    if (buffer.length < 256) {
+      throw new Error('Audio Edge TTS vuoto o troppo corto.');
+    }
+    storeTtsCache(cacheKey, buffer);
+    healthy = true;
+    return buffer;
+  } finally {
+    if (healthy) {
+      releaseEdgeClient(resolvedVoice, entry);
+    } else {
+      closeEdgeClient(entry.tts);
+    }
+  }
+}
+
+async function openEdgeStreamFirstChunk(resolvedVoice, clean, resolvedRate, forceFresh = false) {
+  const checkedOut = forceFresh
+    ? { entry: await createWarmEdgeClient(resolvedVoice), reused: false }
+    : await checkoutEdgeClient(resolvedVoice);
+  const { entry, reused } = checkedOut;
+
+  let audioStream;
+  try {
+    ({ audioStream } = entry.tts.toStream(clean, { rate: resolvedRate }));
+  } catch (err) {
+    closeEdgeClient(entry.tts);
+    if (reused) {
+      return openEdgeStreamFirstChunk(resolvedVoice, clean, resolvedRate, true);
+    }
+    throw err;
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      audioStream.destroy?.();
+      closeEdgeClient(entry.tts);
+      if (reused) {
+        openEdgeStreamFirstChunk(resolvedVoice, clean, resolvedRate, true).then(resolve, reject);
+      } else {
+        reject(new Error('Timeout primo byte Edge TTS (5.5s)'));
+      }
+    }, 5500);
+    timer.unref?.();
+
+    const onFirstData = (chunk) => {
+      const buf = Buffer.from(chunk);
+      if (buf.length === 0 || settled) return;
+      settled = true;
+      clearTimeout(timer);
+      audioStream.off('error', onEarlyError);
+      audioStream.off('end', onEarlyEnd);
+      audioStream.off('data', onFirstData);
+      resolve({ entry, audioStream, firstChunk: buf });
+    };
+
+    const onEarlyError = (err) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      audioStream.off('data', onFirstData);
+      audioStream.off('end', onEarlyEnd);
+      closeEdgeClient(entry.tts);
+      if (reused) {
+        openEdgeStreamFirstChunk(resolvedVoice, clean, resolvedRate, true).then(resolve, reject);
+      } else {
+        reject(err);
+      }
+    };
+
+    const onEarlyEnd = () => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      audioStream.off('data', onFirstData);
+      audioStream.off('error', onEarlyError);
+      closeEdgeClient(entry.tts);
+      if (reused) {
+        openEdgeStreamFirstChunk(resolvedVoice, clean, resolvedRate, true).then(resolve, reject);
+      } else {
+        reject(new Error('Stream Edge TTS vuoto.'));
+      }
+    };
+
+    audioStream.on('data', onFirstData);
+    audioStream.once('error', onEarlyError);
+    audioStream.once('end', onEarlyEnd);
+  });
+}
+
+export async function synthesizeEdgeStreamingResource(text, voiceName = DEFAULT_TTS_VOICE, rate = '+0%') {
+  const clean = cleanSpeechText(text, 560);
+  if (!clean) throw new Error('Testo vuoto per TTS neurale.');
+
+  const resolvedVoice = ITALIAN_VOICES[voiceName]?.id || DEFAULT_TTS_VOICE;
+  const resolvedRate = /^[+-]\d{1,2}%$/.test(String(rate ?? '')) ? String(rate) : '+0%';
+  const cacheKey = `${resolvedVoice}:${resolvedRate}:${clean}`;
+  const cached = ttsMp3Cache.get(cacheKey);
+  if (cached) {
+    return createMp3AudioResource([cached]);
+  }
+
+  const { entry, audioStream, firstChunk } = await openEdgeStreamFirstChunk(resolvedVoice, clean, resolvedRate);
+  const { ffmpeg, killFfmpeg } = spawnFfmpegMp3Stream();
+  const chunks = [firstChunk];
+  let closed = false;
+
+  const finishStream = (healthy) => {
+    if (closed) return;
+    closed = true;
+    try {
+      if (!ffmpeg.stdin.writableEnded) ffmpeg.stdin.end();
+    } catch {
+      // ignore
+    }
+    if (healthy) {
+      storeTtsCache(cacheKey, Buffer.concat(chunks));
+      releaseEdgeClient(resolvedVoice, entry);
+    } else {
+      closeEdgeClient(entry.tts);
+    }
+  };
+
+  if (!ffmpeg.stdin.destroyed && !ffmpeg.stdin.writableEnded) {
+    ffmpeg.stdin.write(firstChunk);
+  }
+
+  audioStream.on('data', (chunk) => {
+    if (closed) return;
+    const buf = Buffer.from(chunk);
+    if (buf.length === 0) return;
+    chunks.push(buf);
+    if (!ffmpeg.stdin.destroyed && !ffmpeg.stdin.writableEnded) {
+      ffmpeg.stdin.write(buf);
+    }
+  });
+  audioStream.once('end', () => finishStream(true));
+  audioStream.once('error', () => finishStream(false));
+
+  const killAll = () => {
+    try {
+      audioStream.destroy?.();
+    } catch {
+      // ignore
+    }
+    finishStream(false);
+    killFfmpeg();
+  };
+
+  return createAudioResource(ffmpeg.stdout, {
+    inputType: StreamType.Raw,
+    metadata: { ffmpegPid: ffmpeg.pid, kill: killAll },
+  });
+}
+
+export async function fetchTtsMp3Buffers(text) {
+  const chunks = splitTtsChunks(text, 180);
+  const buffers = [];
+
+  for (const chunk of chunks) {
+    const url = `https://translate.google.com/translate_tts?ie=UTF-8&q=${encodeURIComponent(chunk)}&tl=it&client=tw-ob`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      throw new Error(`TTS fallback HTTP ${res.status}`);
+    }
+    const arrayBuf = await res.arrayBuffer();
+    buffers.push(Buffer.from(arrayBuf));
+  }
+
+  return buffers;
+}
+
+export function createMp3AudioResource(mp3Buffers) {
+  const combined = Buffer.concat(mp3Buffers);
+  const { ffmpeg, killFfmpeg } = spawnFfmpegMp3Stream();
   ffmpeg.stdin.end(combined);
 
   return createAudioResource(ffmpeg.stdout, {
@@ -178,8 +398,7 @@ export function createMp3AudioResource(mp3Buffers) {
 
 export async function synthesizeVoiceResource(text, voiceName = DEFAULT_TTS_VOICE, rate = '+0%') {
   try {
-    const edgeMp3 = await synthesizeEdgeMp3Buffer(text, voiceName, rate);
-    return createMp3AudioResource([edgeMp3]);
+    return await synthesizeEdgeStreamingResource(text, voiceName, rate);
   } catch (err) {
     console.warn(`[tts] Edge Neural TTS non disponibile (${err.message}), passo al fallback Google TTS.`);
     const fallbackBuffers = await fetchTtsMp3Buffers(text);
