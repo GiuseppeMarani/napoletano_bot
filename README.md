@@ -14,10 +14,12 @@ Bot Discord completo in **Node.js 24**, **`discord.js` v14**, **`@discordjs/voic
 
 ---
 
-## 🔗 Link di invito del Bot (con permessi Voce inclusi)
-Apri questo link per invitare **`Napoletano`** nel server NAPL (include `Connetti`, `Parla`, `Invia messaggi`, `Incorpora link`, `Leggi cronologia`, `Menziona ruoli`):
+## 🔗 Link di invito del Bot (con permessi Voce, Sposta Membri e Gestisci Ruoli)
+Apri questo link per invitare/aggiornare i permessi di **`Napoletano`** nel server NAPL (include `Connetti`, `Parla`, `Sposta membri`, `Gestisci ruoli`, `Invia messaggi`, `Incorpora link`, `Leggi cronologia`, `Menziona ruoli`):
 
-`https://discord.com/oauth2/authorize?client_id=1585444524589842624&permissions=3361792&scope=bot%20applications.commands`
+`https://discord.com/oauth2/authorize?client_id=1585444524589842624&permissions=288573440&scope=bot%20applications.commands`
+
+*(Ricorda di trascinare il ruolo `Napoletano` sopra i ruoli che vuoi assegnare in Impostazioni server → Ruoli!)*
 
 ---
 

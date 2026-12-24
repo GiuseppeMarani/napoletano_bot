@@ -10,6 +10,8 @@ import { DEFAULT_TTS_VOICE, ITALIAN_VOICES, splitTtsChunks } from '../src/servic
 import { clearChannelSession, getChannelContext, recordChannelTurn } from '../src/services/channelSessionStore.js';
 import { countHumanMembers, shouldAutoJoinChannel } from '../src/services/voiceAutoManager.js';
 import { FIRST_TIME_GREETINGS, pickJoinGreeting, RECENT_GREET_COOLDOWN_MS, RETURNING_GREETINGS } from '../src/services/voiceGreetings.js';
+import { findBestVoiceChannel, findRelativeVoiceChannel, scoreFuzzyMatch } from '../src/services/discordFuzzy.js';
+import { parseVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
 import { parseWorkerTokens } from '../src/config.js';
 import { ChannelType } from 'discord.js';
 import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, formatStepsForSpeech, stripHtml } from '../src/services/researchService.js';
@@ -508,6 +510,70 @@ test('voiceGreetings and voice_seen_users avoid repeating wakeword intro and res
   } finally {
     db.close();
   }
+});
+
+test('discordFuzzy and voiceActions: fuzzy names/channels, relative move, roles, and message delivery', () => {
+  assert.ok(scoreFuzzyMatch('fire', 'firestrikegames') >= 80);
+  assert.ok(scoreFuzzyMatch('nost', 'nost090909') >= 80);
+  assert.ok(scoreFuzzyMatch('vocale due', 'Vocale 2') >= 80);
+
+  const mockGuild = {
+    channels: {
+      cache: new Map([
+        ['cat1', { id: 'cat1', type: ChannelType.GuildCategory, rawPosition: 0 }],
+        ['v1', { id: 'v1', name: 'Vocale 1', type: ChannelType.GuildVoice, parentId: 'cat1', rawPosition: 0 }],
+        ['v2', { id: 'v2', name: 'Vocale 2', type: ChannelType.GuildVoice, parentId: 'cat1', rawPosition: 1 }],
+        ['v3', { id: 'v3', name: 'Raid Room', type: ChannelType.GuildVoice, parentId: 'cat1', rawPosition: 2 }],
+      ]),
+    },
+  };
+
+  assert.equal(findRelativeVoiceChannel(mockGuild, 'v1', 'below')?.id, 'v2');
+  assert.equal(findRelativeVoiceChannel(mockGuild, 'v2', 'above')?.id, 'v1');
+  assert.equal(findRelativeVoiceChannel(mockGuild, 'v3', 'below'), null);
+  assert.equal(findBestVoiceChannel(mockGuild, 'canale due')?.id, 'v2');
+  assert.equal(findBestVoiceChannel(mockGuild, 'raid')?.id, 'v3');
+
+  assert.deepEqual(parseVoiceAction('sposta ciro nel canale sotto'), {
+    type: 'move_relative',
+    targetName: 'ciro',
+    direction: 'below',
+  });
+  assert.deepEqual(parseVoiceAction('sposta marco qui sopra'), {
+    type: 'move_relative',
+    targetName: 'marco',
+    direction: 'above',
+  });
+  assert.deepEqual(parseVoiceAction('sposta ciro da gennaro'), {
+    type: 'move_to_user',
+    targetName: 'ciro',
+    anchorName: 'gennaro',
+  });
+  assert.deepEqual(parseVoiceAction('sposta ciro in vocale due'), {
+    type: 'move_to_channel',
+    targetName: 'ciro',
+    channelName: 'vocale due',
+  });
+  assert.deepEqual(parseVoiceAction('dai il ruolo fighter a ciro'), {
+    type: 'role_add',
+    roleName: 'fighter',
+    targetName: 'ciro',
+  });
+  assert.deepEqual(parseVoiceAction('togli il ruolo officer a marco'), {
+    type: 'role_remove',
+    roleName: 'officer',
+    targetName: 'marco',
+  });
+  assert.deepEqual(parseVoiceAction('dici a ciro che gli voglio bene'), {
+    type: 'deliver_message',
+    targetName: 'ciro',
+    messageText: 'gli voglio bene',
+  });
+
+  assert.equal(transformMessageForRecipient('gli voglio bene'), 'ti vuole bene');
+  assert.equal(transformMessageForRecipient('lo aspetto in base'), 'ti aspetta in base');
+  assert.equal(parseVoiceAction('quanti decoder per una mansion'), null);
+  assert.equal(parseVoiceAction('come stai'), null);
 });
 
 test('commands: all 12 slash commands are valid and satisfy Discord limits', () => {

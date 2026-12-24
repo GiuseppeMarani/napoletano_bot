@@ -19,6 +19,7 @@ import {
   warmUpLocalStt,
 } from './sttService.js';
 import { DEFAULT_TTS_VOICE, synthesizeVoiceResource } from './ttsService.js';
+import { executeVoiceAction, parseVoiceAction } from './voiceActions.js';
 import { pickJoinGreeting } from './voiceGreetings.js';
 import { getWorkersForGuild } from './voicePool.js';
 import { extractWakewordCommand, isAffirmativeReply, isNegativeReply, isStopCommand } from './wakeword.js';
@@ -176,6 +177,39 @@ async function processUserAudio(session, userId, pcmBuffer) {
 
   session.followUpUntil.delete(userId);
   session.lastActivity = transcript;
+
+  // Check Discord voice actions first (roles, move members, deliver spoken message to another channel)
+  const voiceAction = parseVoiceAction(query);
+  if (voiceAction) {
+    session.pendingFollowUp.delete(userId);
+    console.log(`[voice:${session.voiceChannelName}] 🛠️ Azione vocale: ${voiceAction.type}`, voiceAction);
+    try {
+      const callerMember =
+        session.guild.members.cache.get(userId) ??
+        await session.guild.members.fetch(userId);
+      const outcome = await executeVoiceAction(voiceAction, {
+        guild: session.guild,
+        callerMember,
+        currentVoiceChannelId: session.voiceChannelId,
+        db: session.db,
+        config: session.config,
+        deliverVoiceMessageFn: deliverVoiceMessage,
+      });
+
+      enqueueSpeech(session, outcome.message);
+      if (session.textChannel) {
+        const embed = createBaseEmbed(settings.style, outcome.ok ? COLORS.success : COLORS.war)
+          .setTitle(`🛠️ ${outcome.title}`)
+          .setDescription(outcome.message)
+          .addFields({ name: 'Comando vocale', value: `<@${userId}>: "${truncate(query, 240)}"`, inline: false });
+        await session.textChannel.send({ embeds: [embed] }).catch(() => {});
+      }
+    } catch (err) {
+      console.error(`[voice:${session.voiceChannelName}] ⚠️ Errore azione vocale:`, err);
+      enqueueSpeech(session, 'Scusa, non sono riuscito a eseguire questo comando.');
+    }
+    return;
+  }
 
   // Handle interactive follow-up offer ("Vuoi sapere come ottenere il trapano?" -> "Sì!")
   const pending = session.pendingFollowUp.get(userId);
@@ -347,6 +381,7 @@ export async function joinGuildVoice({
   db,
   config,
   moveIfBusy = false,
+  silentJoin = false,
 }) {
   // Already active in this exact voice channel -> reuse cleanly
   const existing = sessions.get(voiceChannelId);
@@ -451,26 +486,28 @@ export async function joinGuildVoice({
 
   const settings = db.getGuildSettings(guildId);
   const style = getStyle(settings.style);
-  const channelObj = workerGuild.channels.cache.get(voiceChannelId);
-  const humanIds = channelObj?.members
-    ? [...channelObj.members.values()].filter((m) => !m?.user?.bot).map((m) => m.id)
-    : [];
-  const seenMap = db.getVoiceSeenUsers(guildId, humanIds);
-  const lastPhrase = lastGreetingByGuild.get(guildId) ?? null;
-  const greeting = pickJoinGreeting({
-    styleName: style.id,
-    humanIds,
-    seenMap,
-    lastPhrase,
-  });
+  if (!silentJoin) {
+    const channelObj = workerGuild.channels.cache.get(voiceChannelId);
+    const humanIds = channelObj?.members
+      ? [...channelObj.members.values()].filter((m) => !m?.user?.bot).map((m) => m.id)
+      : [];
+    const seenMap = db.getVoiceSeenUsers(guildId, humanIds);
+    const lastPhrase = lastGreetingByGuild.get(guildId) ?? null;
+    const greeting = pickJoinGreeting({
+      styleName: style.id,
+      humanIds,
+      seenMap,
+      lastPhrase,
+    });
 
-  if (greeting) {
-    lastGreetingByGuild.set(guildId, greeting);
-    db.markVoiceUsersGreeted(guildId, humanIds);
-    console.log(`[voice:${voiceChannelName}] 💬 Saluto ingresso (${humanIds.length} presenti): "${greeting}"`);
-    enqueueSpeech(session, greeting);
-  } else {
-    console.log(`[voice:${voiceChannelName}] 🤫 Ingresso silenzioso (utenti già salutati negli ultimi 2 minuti).`);
+    if (greeting) {
+      lastGreetingByGuild.set(guildId, greeting);
+      db.markVoiceUsersGreeted(guildId, humanIds);
+      console.log(`[voice:${voiceChannelName}] 💬 Saluto ingresso (${humanIds.length} presenti): "${greeting}"`);
+      enqueueSpeech(session, greeting);
+    } else {
+      console.log(`[voice:${voiceChannelName}] 🤫 Ingresso silenzioso (utenti già salutati negli ultimi 2 minuti).`);
+    }
   }
 
   return {
@@ -530,6 +567,54 @@ export function speakInChannel({ guildId, voiceChannelId = null, text, voiceName
   if (!target || target.destroyed) return false;
   enqueueSpeech(target, text, voiceName);
   return true;
+}
+
+export async function deliverVoiceMessage({
+  guildId,
+  targetVoiceChannelId,
+  targetVoiceChannelName,
+  text,
+  db,
+  config,
+}) {
+  // If a bot is already in the target voice channel, speak directly in that channel!
+  const existing = sessions.get(targetVoiceChannelId);
+  if (existing && existing.guildId === guildId && !existing.destroyed) {
+    enqueueSpeech(existing, text);
+    return { delivered: true, joinedTemp: false };
+  }
+
+  // Otherwise temporarily join with a free worker silently, deliver the message, then release if auto_voice is off
+  const info = await joinGuildVoice({
+    guildId,
+    voiceChannelId: targetVoiceChannelId,
+    voiceChannelName: targetVoiceChannelName,
+    textChannel: null,
+    db,
+    config,
+    moveIfBusy: false,
+    silentJoin: true,
+  });
+
+  const session = sessions.get(targetVoiceChannelId);
+  if (!session) {
+    return { delivered: false, joinedTemp: false };
+  }
+
+  enqueueSpeech(session, text);
+
+  const settings = db.getGuildSettings(guildId);
+  const autoEnabled = settings.auto_voice !== 0;
+  if (!autoEnabled) {
+    // Wait until queued TTS finishes playing (max 15s), then leave cleanly
+    const start = Date.now();
+    while (!session.destroyed && (session.speakingNow || session.ttsQueue.length > 0) && Date.now() - start < 15_000) {
+      await new Promise((r) => setTimeout(r, 300));
+    }
+    destroySession(targetVoiceChannelId);
+  }
+
+  return { delivered: true, joinedTemp: !info.alreadyActive };
 }
 
 export function getGuildVoiceStatuses(guildId) {
