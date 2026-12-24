@@ -37,7 +37,7 @@ Guida completa di riferimento del bot Discord **`napoletano_bot`** per il **clan
 ## 2. Come Funziona la Voce Neurale con Wakeword `"Napoletano"`
 1. Lancia `/voce entra` mentre sei in un canale vocale.
 2. **Filtro rumore locale (0 sprechi token):** l'audio silenzioso o troppo basso (`RMS < 320`) e le allucinazioni classiche di Whisper (`"sottotitoli creati"`, `"grazie per la visione"`, ecc.) vengono scartati prima di fare chiamate API.
-3. **Trascrizione & Wakeword:** trascrive in italiano tramite il provider STT nel `.env` (`GROQ_API_KEY` gratuito/velocissimo con Whisper v3 Turbo, oppure `GEMINI_API_KEY` / `OPENAI_API_KEY` / `STT_API_URL` locale) e riconosce **`Napoletano`** (e varianti fonetiche `napoletan`, `napulitano`, `ehi napoletano`).
+3. **Trascrizione & Wakeword (0 chiavi API obbligatorie):** con `STT_PROVIDER=auto` (default), se non inserisci chiavi cloud il bot usa automaticamente **Whisper locale integrato** (`onnx-community/whisper-base` in `data/models`). Facoltativamente puoi mettere `GROQ_API_KEY` / `GEMINI_API_KEY` / `OPENAI_API_KEY` per velocizzare su cloud. Riconosce **`Napoletano`** (e varianti fonetiche `napoletan`, `napulitano`, `ehi napoletano`).
 4. **Comportamento smart in vocale:**
    - **Domanda diretta:** *"Napoletano, quanti decoder servono per una mansion full legendary?"* → risponde subito (risposta concreta *headline-first*, senza giri di parole) sia **a voce** sia in chat con le fonti.
    - **Solo chiamata:** *"Napoletano!"* → risponde *"Dimmi uagliò."* e resta in ascolto diretto per **12 secondi**.

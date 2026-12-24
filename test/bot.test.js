@@ -5,7 +5,7 @@ import { calculateJailTime, calculateRaid, formatDuration } from '../src/service
 import { getBusinessSitDownStatus, getNextDistrictSitDown, getNextWipe } from '../src/services/scheduleService.js';
 import { stripSteamMarkup } from '../src/services/steamService.js';
 import { extractWakewordCommand, isStopCommand } from '../src/services/wakeword.js';
-import { computePcmRms, isNoiseTranscript, MIN_SPEECH_RMS, pcm48kStereoToWav16kMono } from '../src/services/sttService.js';
+import { computePcmRms, getActiveSttProvider, isNoiseTranscript, MIN_SPEECH_RMS, pcm48kStereoToFloat32_16kMono, pcm48kStereoToWav16kMono } from '../src/services/sttService.js';
 import { DEFAULT_TTS_VOICE, ITALIAN_VOICES, splitTtsChunks } from '../src/services/ttsService.js';
 import { clearChannelSession, getChannelContext, recordChannelTurn } from '../src/services/channelSessionStore.js';
 import { parseWorkerTokens } from '../src/config.js';
@@ -186,6 +186,20 @@ test('wakeword stop commands and STT noise gate / hallucination filters work', (
   assert.equal(isNoiseTranscript('Grazie per la visione!'), true);
   assert.equal(isNoiseTranscript('[Musica]'), true);
   assert.equal(isNoiseTranscript('Napoletano quanti decoder servono'), false);
+
+  // Local Whisper fallback (0 API keys required)
+  assert.equal(getActiveSttProvider({ sttProvider: 'auto' }), 'local');
+  assert.equal(getActiveSttProvider({ sttProvider: 'local', groqApiKey: 'gsk_123' }), 'local');
+  assert.equal(getActiveSttProvider({ sttProvider: 'auto', groqApiKey: 'gsk_123' }), 'groq');
+
+  // Float32 16kHz mono downsampling
+  const f32 = pcm48kStereoToFloat32_16kMono(Buffer.alloc(48000 * 4));
+  assert.equal(f32.length, 16000);
+  const loud48k = Buffer.alloc(4800 * 4);
+  for (let i = 0; i < 4800 * 2; i++) loud48k.writeInt16LE(16384, i * 2);
+  const loudF32 = pcm48kStereoToFloat32_16kMono(loud48k);
+  assert.equal(loudF32.length, 1600);
+  assert.ok(Math.abs(loudF32[0] - 0.5) < 0.01);
 });
 
 test('researchService: sitemap parsing, HTML stripping, and 2-3 site cross-referencing', () => {

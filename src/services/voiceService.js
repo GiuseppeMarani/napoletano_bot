@@ -15,8 +15,8 @@ import {
   getActiveSttProvider,
   isNoiseTranscript,
   MIN_SPEECH_RMS,
-  pcm48kStereoToWav16kMono,
-  transcribeAudioWav,
+  transcribePcmAudio,
+  warmUpLocalStt,
 } from './sttService.js';
 import { DEFAULT_TTS_VOICE, synthesizeVoiceResource } from './ttsService.js';
 import { getWorkersForGuild } from './voicePool.js';
@@ -104,7 +104,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
       session.warnedNoStt = true;
       await session.textChannel?.send({
         content:
-          '⚠️ Sono in vocale, ma per capire la wakeword **"Napoletano"** serve una chiave STT gratuita nel `.env` (`GROQ_API_KEY` consigliata oppure `GEMINI_API_KEY`). Intanto posso parlare con `/voce parla`!',
+          `⚠️ Il provider STT richiesto (\`${session.config.sttProvider}\`) non ha una chiave configurata. Imposta \`STT_PROVIDER=auto\` (o \`local\`) nel \`.env\` per usare Whisper locale integrato senza chiavi API.`,
       }).catch(() => {});
     }
     return;
@@ -112,10 +112,9 @@ async function processUserAudio(session, userId, pcmBuffer) {
 
   let transcript = '';
   try {
-    const wav = pcm48kStereoToWav16kMono(pcmBuffer);
-    transcript = await transcribeAudioWav(wav, session.config);
+    transcript = await transcribePcmAudio(pcmBuffer, session.config);
   } catch (err) {
-    console.warn(`[voice:${session.voiceChannelId}] Errore STT:`, err.message);
+    console.warn(`[voice:${session.voiceChannelId}] Errore STT (${provider}):`, err.message);
     return;
   }
 
@@ -362,6 +361,7 @@ export async function joinGuildVoice({
 
   sessions.set(voiceChannelId, session);
   attachReceiverListener(session);
+  warmUpLocalStt(config);
 
   const settings = db.getGuildSettings(guildId);
   const style = getStyle(settings.style);

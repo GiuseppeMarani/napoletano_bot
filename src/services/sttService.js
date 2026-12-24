@@ -1,4 +1,7 @@
+import path from 'node:path';
+
 export const MIN_SPEECH_RMS = 320;
+export const DEFAULT_LOCAL_WHISPER_MODEL = 'onnx-community/whisper-base';
 
 const WHISPER_HALLUCINATIONS = [
   'sottotitoli creati',
@@ -12,8 +15,13 @@ const WHISPER_HALLUCINATIONS = [
   'musica',
 ];
 
-export function getActiveSttProvider(config) {
+let localPipelinePromise = null;
+let localPipelineModel = null;
+let localQueue = Promise.resolve();
+
+export function getActiveSttProvider(config = {}) {
   const requested = (config.sttProvider || 'auto').toLowerCase();
+  if (requested === 'local') return 'local';
   if (requested === 'groq' && config.groqApiKey) return 'groq';
   if (requested === 'gemini' && config.geminiApiKey) return 'gemini';
   if (requested === 'openai' && config.openaiApiKey) return 'openai';
@@ -24,7 +32,8 @@ export function getActiveSttProvider(config) {
   if (config.geminiApiKey) return 'gemini';
   if (config.openaiApiKey) return 'openai';
   if (config.sttApiUrl) return 'custom';
-  return null;
+  // Built-in local Whisper fallback (0 API keys required!)
+  return 'local';
 }
 
 /**
@@ -49,6 +58,31 @@ export function isNoiseTranscript(text) {
   if (trimmed.length < 2) return true;
   if (/^[\s.,!?…\-–—[\]()]+$/.test(trimmed)) return true;
   return WHISPER_HALLUCINATIONS.some((phrase) => trimmed === phrase || trimmed.startsWith(phrase));
+}
+
+/**
+ * Downsamples Discord 48kHz stereo S16LE PCM directly to 16kHz mono Float32Array [-1, 1] for local Whisper.
+ */
+export function pcm48kStereoToFloat32_16kMono(pcmBuffer) {
+  const inputFrames = Math.floor(pcmBuffer.length / 4);
+  const ratio = 3;
+  const outputSamples = Math.floor(inputFrames / ratio);
+  const out = new Float32Array(outputSamples);
+
+  for (let i = 0; i < outputSamples; i++) {
+    let sum = 0;
+    const baseFrame = i * ratio;
+    for (let k = 0; k < ratio; k++) {
+      const offset = (baseFrame + k) * 4;
+      const left = pcmBuffer.readInt16LE(offset);
+      const right = pcmBuffer.readInt16LE(offset + 2);
+      sum += (left + right) * 0.5;
+    }
+    const sample = (sum / ratio) / 32768;
+    out[i] = Math.max(-1, Math.min(1, sample));
+  }
+
+  return out;
 }
 
 /**
@@ -89,6 +123,68 @@ export function pcm48kStereoToWav16kMono(pcmBuffer) {
   }
 
   return wav;
+}
+
+async function getLocalWhisperPipeline(config = {}) {
+  const model = config.localWhisperModel || DEFAULT_LOCAL_WHISPER_MODEL;
+  if (localPipelinePromise && localPipelineModel === model) {
+    return localPipelinePromise;
+  }
+
+  localPipelineModel = model;
+  localPipelinePromise = (async () => {
+    const { pipeline, env } = await import('@huggingface/transformers');
+    const dbDir = path.dirname(path.resolve(config.dbPath || './data/napl-bot.sqlite'));
+    env.cacheDir = path.join(dbDir, 'models');
+    console.log(`[stt-local] Caricamento Whisper locale "${model}" (cache: ${env.cacheDir})...`);
+
+    try {
+      const asr = await pipeline('automatic-speech-recognition', model, {
+        dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' },
+        device: 'cpu',
+      });
+      console.log(`[stt-local] ✅ Whisper locale "${model}" pronto (0 chiavi API).`);
+      return asr;
+    } catch (err) {
+      console.warn(`[stt-local] Fallback dtype q8 per "${model}": ${err.message}`);
+      const asr = await pipeline('automatic-speech-recognition', model, {
+        dtype: 'q8',
+        device: 'cpu',
+      });
+      console.log(`[stt-local] ✅ Whisper locale "${model}" pronto (q8).`);
+      return asr;
+    }
+  })().catch((err) => {
+    localPipelinePromise = null;
+    localPipelineModel = null;
+    throw err;
+  });
+
+  return localPipelinePromise;
+}
+
+export function warmUpLocalStt(config = {}) {
+  if (getActiveSttProvider(config) !== 'local') return;
+  void getLocalWhisperPipeline(config).catch((err) => {
+    console.warn('[stt-local] Pre-warm fallito:', err.message);
+  });
+}
+
+async function transcribeWithLocalWhisper(pcmBuffer, config = {}) {
+  const audio = pcm48kStereoToFloat32_16kMono(pcmBuffer);
+  const run = async () => {
+    const asr = await getLocalWhisperPipeline(config);
+    const result = await asr(audio, {
+      language: 'italian',
+      task: 'transcribe',
+    });
+    return String(result?.text ?? '').trim();
+  };
+
+  // Serialize CPU transcriptions so parallel voice channels don't spike RAM/CPU
+  const task = localQueue.then(run, run);
+  localQueue = task.then(() => undefined, () => undefined);
+  return task;
 }
 
 const WHISPER_PROMPT = 'Napoletano, Rob Run, Looty Bay, Highlands, Sit-Down, Decoder, Fusibili, NAPL, Grand Hotel, Art Gallery, Lenny.';
@@ -166,10 +262,10 @@ async function transcribeWithCustom(apiUrl, wavBuffer) {
   return String(data?.text ?? data?.transcript ?? '').trim();
 }
 
-export async function transcribeAudioWav(wavBuffer, config) {
+export async function transcribeAudioWav(wavBuffer, config = {}) {
   const provider = getActiveSttProvider(config);
-  if (!provider) {
-    throw new Error('Nessun provider STT configurato (imposta GROQ_API_KEY, GEMINI_API_KEY, OPENAI_API_KEY o STT_API_URL).');
+  if (!provider || provider === 'local') {
+    throw new Error('transcribeAudioWav supporta solo provider cloud/custom; usa transcribePcmAudio per Whisper locale.');
   }
 
   if (provider === 'groq') {
@@ -192,4 +288,16 @@ export async function transcribeAudioWav(wavBuffer, config) {
     return transcribeWithGemini(config.geminiApiKey, wavBuffer);
   }
   return transcribeWithCustom(config.sttApiUrl, wavBuffer);
+}
+
+export async function transcribePcmAudio(pcmBuffer, config = {}) {
+  const provider = getActiveSttProvider(config);
+  if (!provider) {
+    throw new Error(`Provider STT richiesto ("${config.sttProvider}") non configurato.`);
+  }
+  if (provider === 'local') {
+    return transcribeWithLocalWhisper(pcmBuffer, config);
+  }
+  const wav = pcm48kStereoToWav16kMono(pcmBuffer);
+  return transcribeAudioWav(wav, config);
 }

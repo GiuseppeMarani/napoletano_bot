@@ -74,9 +74,11 @@ export async function execute(interaction, { db, config }) {
       });
 
       const voiceLabel = ITALIAN_VOICES[info.ttsVoice]?.label ?? info.ttsVoice;
-      const sttText = info.sttProvider
-        ? `🟢 Attivo (\`${info.sttProvider}\`)`
-        : '🟡 Non configurato — imposta `GROQ_API_KEY` (gratis) o `GEMINI_API_KEY` nel `.env` per attivare la wakeword.';
+      const sttText = info.sttProvider === 'local'
+        ? '🟢 Attivo (`local` — Whisper integrato, **0 chiavi API**; al primo avvio scarica il modello in `data/models`)'
+        : info.sttProvider
+          ? `🟢 Attivo (\`${info.sttProvider}\`)`
+          : `🟡 Provider \`${config.sttProvider}\` non configurato — usa \`STT_PROVIDER=auto\` nel \`.env\`.`;
 
       const embed = createBaseEmbed(settings.style, info.sttProvider ? COLORS.success : COLORS.war)
         .setTitle(`🎙️ Napoletano in vocale: ${info.channelName}${info.alreadyActive ? ' (già attivo)' : ''}`)
@@ -133,7 +135,7 @@ export async function execute(interaction, { db, config }) {
       .addFields(
         { name: 'Sessioni attive', value: `**${sessions.length}** / ${totalWorkers} worker`, inline: true },
         { name: 'Worker liberi', value: `**${freeWorkers}**`, inline: true },
-        { name: 'Provider STT', value: activeProvider ? `\`${activeProvider}\`` : '*Non configurato*', inline: true },
+        { name: 'Provider STT', value: activeProvider === 'local' ? '`local` (Whisper integrato)' : (activeProvider ? `\`${activeProvider}\`` : '*Non configurato*'), inline: true },
         { name: 'Voce Neurale (TTS)', value: activeVoiceLabel, inline: false },
       );
 

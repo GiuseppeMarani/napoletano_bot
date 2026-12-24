@@ -47,10 +47,8 @@ Apri questo link per invitare **`Napoletano`** nel server NAPL (include `Connett
 ## 🎙️ Voce Neurale & Wakeword `"Napoletano"`
 - **Voce neurale gratuita di default:** `it-IT-GiuseppeMultilingualNeural` (Microsoft Edge Neural TTS con fallback automatico Google TTS). Puoi cambiarla in qualsiasi momento con **`/voce timbro`** (*Giuseppe*, *Diego*, *Elsa*, *Isabella*).
 - **UX vocale e risparmio token:** filtro rumore RMS locale, blocco allucinazioni Whisper, barge-in (*"Napoletano stop/basta/zitto"*), cache risposte da 10 minuti e prompt gaming ROB RUN concreto/anti-censura (`max_tokens: 160`).
-- Per attivare l'ascolto della wakeword aggiungi **una** chiave gratuita nel `.env` sulla VPS:
-  - **Consigliata (veloce e gratuita):** `GROQ_API_KEY=...` (https://console.groq.com/keys — Whisper v3 Turbo + sintesi Llama 3.3).
-  - **Alternativa gratuita:** `GEMINI_API_KEY=...` (https://aistudio.google.com/apikey).
-  - **Altre opzioni:** `OPENAI_API_KEY=...` oppure `STT_API_URL=...` (Whisper locale).
+- **Riconoscimento vocale wakeword `"Napoletano"` pronto subito (0 chiavi API!):** con `STT_PROVIDER=auto` (default), se non metti chiavi cloud, il bot usa automaticamente **Whisper locale integrato** (`@huggingface/transformers` + `onnx-community/whisper-base`, salvato in `data/models` al primo utilizzo — **non ti chiede mai Groq!**).
+- **Opzionale (solo se vuoi trascrizione cloud ultra-veloce o sintesi LLM):** `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` oppure `STT_API_URL`.
 
 - **Sessioni separate & più canali vocali contemporaneamente:** ogni canale testuale e vocale ha memoria, coda audio e ascolto separati. Discord limita 1 canale vocale per singolo account bot: per avere Napoletano in **2+ canali vocali nello stesso momento** nel server NAPL, crea 1 o più bot secondari nel Developer Portal, invitali nel server e inserisci i loro token nel `.env` così:
   ```env
