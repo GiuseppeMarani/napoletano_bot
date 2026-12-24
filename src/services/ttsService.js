@@ -156,6 +156,15 @@ export function createMp3AudioResource(mp3Buffers) {
     { stdio: ['pipe', 'pipe', 'ignore'] },
   );
 
+  const killFfmpeg = () => {
+    try {
+      if (!ffmpeg.killed) ffmpeg.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+  };
+
+  ffmpeg.stdout.once('close', killFfmpeg);
   ffmpeg.stdin.on('error', () => {
     // Ignore EPIPE if stream terminates early
   });
@@ -163,7 +172,7 @@ export function createMp3AudioResource(mp3Buffers) {
 
   return createAudioResource(ffmpeg.stdout, {
     inputType: StreamType.Raw,
-    metadata: { ffmpegPid: ffmpeg.pid },
+    metadata: { ffmpegPid: ffmpeg.pid, kill: killFfmpeg },
   });
 }
 

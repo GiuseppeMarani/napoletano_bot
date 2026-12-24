@@ -190,6 +190,8 @@ test('ttsService: splitTtsChunks keeps chunks under maxLen and voice catalog is 
 
 test('wakeword stop commands and STT noise gate / hallucination filters work', () => {
   assert.equal(isStopCommand('stop'), true);
+  assert.equal(isStopCommand('STOP!'), true);
+  assert.equal(isStopCommand('fermati'), true);
   assert.equal(isStopCommand('basta così'), true);
   assert.equal(isStopCommand('zitto'), true);
   assert.equal(isStopCommand('quanti decoder servono'), false);

@@ -57,11 +57,17 @@ async function drainTtsQueue(session) {
     return;
   }
   session.speakingNow = true;
+  const myEpoch = session.speechEpoch;
   const { text, voiceName } = session.ttsQueue.shift();
 
   try {
     const resource = await synthesizeVoiceResource(text, voiceName, session.config.ttsRate || '+0%');
-    if (session.destroyed) return;
+    // Abort stale audio if interrupted while synthesizing
+    if (session.destroyed || session.speechEpoch !== myEpoch) {
+      resource?.metadata?.kill?.();
+      return;
+    }
+    session.currentResource = resource;
     session.player.play(resource);
     await new Promise((resolve) => {
       const done = () => {
@@ -71,14 +77,18 @@ async function drainTtsQueue(session) {
       };
       session.player.once(AudioPlayerStatus.Idle, done);
       session.player.once('error', done);
-      setTimeout(done, 25_000).unref?.();
+      setTimeout(done, 35_000).unref?.();
     });
   } catch (err) {
     console.warn(`[voice:${session.voiceChannelId}] Errore TTS:`, err.message);
   } finally {
-    if (!session.destroyed && session.ttsQueue.length > 0) {
+    if (session.currentResource && session.speechEpoch === myEpoch) {
+      session.currentResource?.metadata?.kill?.();
+      session.currentResource = null;
+    }
+    if (!session.destroyed && session.speechEpoch === myEpoch && session.ttsQueue.length > 0) {
       void drainTtsQueue(session);
-    } else {
+    } else if (session.speechEpoch === myEpoch) {
       session.speakingNow = false;
     }
   }
@@ -87,9 +97,12 @@ async function drainTtsQueue(session) {
 export function stopSpeakingInChannel(voiceChannelId) {
   const session = sessions.get(voiceChannelId);
   if (!session) return false;
+  session.speechEpoch += 1;
   session.ttsQueue.length = 0;
   session.speakingNow = false;
   try {
+    session.currentResource?.metadata?.kill?.();
+    session.currentResource = null;
     session.player.stop(true);
   } catch {
     // ignore
@@ -144,8 +157,18 @@ async function processUserAudio(session, userId, pcmBuffer) {
   const style = getStyle(settings.style);
   const parsed = extractWakewordCommand(transcript, session.config.voiceWakeword);
   const now = Date.now();
+  const isBusySpeaking = session.speakingNow || session.ttsQueue.length > 0;
   const followUpExpires = session.followUpUntil.get(userId) ?? 0;
   const inFollowUp = now < followUpExpires;
+
+  // Bare STOP while speaking (no wakeword needed!) -> cut audio immediately
+  if (isBusySpeaking && isStopCommand(transcript)) {
+    session.followUpUntil.delete(userId);
+    session.pendingFollowUp.delete(userId);
+    stopSpeakingInChannel(session.voiceChannelId);
+    console.log(`[voice:${session.voiceChannelName}] 🛑 Interrotto subito da ${userId} ("${transcript}")`);
+    return;
+  }
 
   let query = '';
   if (parsed.matched) {
@@ -160,13 +183,23 @@ async function processUserAudio(session, userId, pcmBuffer) {
 
   if (isStopCommand(query)) {
     session.followUpUntil.delete(userId);
+    session.pendingFollowUp.delete(userId);
     stopSpeakingInChannel(session.voiceChannelId);
+    console.log(`[voice:${session.voiceChannelName}] 🛑 Fermato da ${userId} ("${query}")`);
     return;
   }
 
-  const lastAt = session.lastHandledAt.get(userId) ?? 0;
-  if (now - lastAt < TRIGGER_COOLDOWN_MS) return;
+  // True barge-in: if user invokes wakeword while bot is talking, cut current speech immediately
+  // and bypass trigger cooldown so interruptions are always instant.
+  if (isBusySpeaking && parsed.matched) {
+    stopSpeakingInChannel(session.voiceChannelId);
+    console.log(`[voice:${session.voiceChannelName}] ⚡ Barge-in da ${userId}: audio interrotto per nuova richiesta`);
+  } else {
+    const lastAt = session.lastHandledAt.get(userId) ?? 0;
+    if (now - lastAt < TRIGGER_COOLDOWN_MS) return;
+  }
   session.lastHandledAt.set(userId, now);
+  const reqEpoch = session.speechEpoch;
 
   if (!query || query.length < 3) {
     session.followUpUntil.set(userId, now + FOLLOW_UP_WINDOW_MS);
@@ -249,6 +282,12 @@ async function processUserAudio(session, userId, pcmBuffer) {
         expiresAt: Date.now() + FOLLOW_UP_WINDOW_MS,
       });
       session.followUpUntil.set(userId, Date.now() + FOLLOW_UP_WINDOW_MS);
+    }
+
+    // Drop superseded answer if the user interrupted again while we were fetching it
+    if (session.destroyed || session.speechEpoch !== reqEpoch) {
+      console.log(`[voice:${session.voiceChannelName}] ⏭️ Risposta scartata (interrotta da nuova richiesta)`);
+      return;
     }
 
     enqueueSpeech(session, result.speechText);
@@ -463,6 +502,8 @@ export async function joinGuildVoice({
     lastHandledAt: new Map(),
     ttsQueue: [],
     speakingNow: false,
+    speechEpoch: 0,
+    currentResource: null,
     destroyed: false,
     warnedNoStt: false,
     joinedAt: Date.now(),
@@ -525,8 +566,11 @@ function destroySession(voiceChannelId) {
   const session = sessions.get(voiceChannelId);
   if (!session) return false;
   session.destroyed = true;
+  session.speechEpoch += 1;
   session.ttsQueue.length = 0;
   try {
+    session.currentResource?.metadata?.kill?.();
+    session.currentResource = null;
     session.player.stop(true);
     session.connection.destroy();
   } catch {
