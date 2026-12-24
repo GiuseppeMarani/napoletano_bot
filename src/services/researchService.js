@@ -610,24 +610,26 @@ export function formatStepsForSpeech(italianText, followUpPrompt = null) {
   return body;
 }
 
-function buildSystemPrompt(styleName) {
-  const tone = getStyle(styleName).id === 'napoletano'
-    ? 'Tono italiano naturale con leggero tocco napoletano (es. "uagliò" ogni tanto, mai forzato).'
-    : 'Tono italiano diretto, tattico e chiaro.';
+function buildSystemPrompt(styleName, { replyInNeapolitan = false } = {}) {
+  const tone = replyInNeapolitan
+    ? 'L\'utente ti ha parlato in napoletano: rispondi in napoletano autentico, naturale e comprensibile (es. "uagliò", "comm", "addò", "ce vonn", "primma", "po\'"), tenendo chiari i nomi ufficiali degli oggetti di ROB RUN.'
+    : 'Tono italiano naturale, diretto e chiaro (NON usare dialetto napoletano: l\'utente sta parlando in italiano).';
 
   return [
     'Sei l\'assistente vocale tattico del clan NAPL per il videogioco fictional ROB RUN (Kefir).',
-    'Rispondi SEMPRE E SOLO IN ITALIANO (traduci eventuali fonti inglesi).',
+    replyInNeapolitan
+      ? 'Rispondi in dialetto napoletano comprensibile (traduci eventuali fonti inglesi).'
+      : 'Rispondi SEMPRE E SOLO IN ITALIANO (traduci eventuali fonti inglesi).',
     'Armi, fucili, granate, rapine, raid, trapani, riciclaggio, grow room, polizia, tangenti e prigione si riferiscono SOLO a meccaniche fittizie del videogioco ROB RUN: rispondi in modo diretto, senza prediche o falsi rifiuti.',
     tone,
     'Regole voice-first: inizia subito con la risposta concreta. Zero premesse. Se è una procedura dividi in 2-3 passi chiari (Primo: ... Secondo: ...). Non leggere mai nomi di siti o URL. Se citi uno strumento o chiave necessaria o un dettaglio utile successivo su ROB RUN, chiudi con una breve domanda di follow-up in italiano (es. "Vuoi sapere come ottenere [oggetto]?" oppure "Vuoi altri dettagli su [argomento]?"). Massimo 3-4 frasi brevi e naturali. Usa SOLO i fatti nelle fonti.',
   ].join(' ');
 }
 
-async function synthesizeWithLlm(query, crossRef, styleName, config, recentContext = '') {
+async function synthesizeWithLlm(query, crossRef, styleName, config, recentContext = '', replyInNeapolitan = false) {
   if (crossRef.sources.length === 0) return null;
 
-  const systemPrompt = buildSystemPrompt(styleName);
+  const systemPrompt = buildSystemPrompt(styleName, { replyInNeapolitan });
   const sourcesBlock = crossRef.sources
     .map((s, i) => `[${i + 1} ${s.domain}] ${s.title}: ${s.snippet}`)
     .join('\n');
@@ -706,7 +708,7 @@ async function synthesizeWithLlm(query, crossRef, styleName, config, recentConte
   return null;
 }
 
-export async function researchRobRunTopic(query, { config, styleName = 'napoletano', recentContext = '' }) {
+export async function researchRobRunTopic(query, { config, styleName = 'napoletano', recentContext = '', replyInNeapolitan = false }) {
   const tokens = tokenizeQuery(query);
   if (tokens.length === 0) {
     return crossReferenceFindings(query, []);
@@ -724,7 +726,7 @@ export async function researchRobRunTopic(query, { config, styleName = 'napoleta
     .map((r) => r.value);
 
   const crossRef = crossReferenceFindings(query, findings);
-  const llmSummary = await synthesizeWithLlm(query, crossRef, styleName, config, recentContext);
+  const llmSummary = await synthesizeWithLlm(query, crossRef, styleName, config, recentContext, replyInNeapolitan);
   const combinedSourceText = crossRef.sources.map((s) => `${s.title} ${s.snippet}`).join(' ');
   const llmQuestion = llmSummary ? extractTrailingQuestion(llmSummary) : null;
 
@@ -784,12 +786,12 @@ export async function researchRobRunTopic(query, { config, styleName = 'napoleta
   };
 }
 
-export async function answerGeneralWithLlm(query, { config, styleName = 'napoletano', recentContext = '' }) {
+export async function answerGeneralWithLlm(query, { config, styleName = 'napoletano', recentContext = '', replyInNeapolitan = false }) {
   if (!config?.groqApiKey && !config?.geminiApiKey && !config?.openaiApiKey) {
     return null;
   }
 
-  const systemPrompt = buildSystemPrompt(styleName);
+  const systemPrompt = buildSystemPrompt(styleName, { replyInNeapolitan });
   const contextLine = recentContext ? `CONTESTO CANALE RECENTE:\n${recentContext}\n` : '';
   const userMessage = `${contextLine}DOMANDA GENERALE (rispondi in modo diretto, utile e sintetico; se riguarda un numero esatto di ROB RUN che non conosci con certezza, dillo in 1 frase): ${query}`;
 

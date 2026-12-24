@@ -16,6 +16,7 @@ import { parseWorkerTokens } from '../src/config.js';
 import { ChannelType } from 'discord.js';
 import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, extractTrailingQuestion, formatStepsForSpeech, isAllowedLanguageUrl, stripHtml } from '../src/services/researchService.js';
 import { buildFollowUpContextTokens, buildQueryFromFollowUpPrompt, evaluateFollowUpReply } from '../src/services/followUpMatcher.js';
+import { detectNeapolitan, normalizeNeapolitanToItalian } from '../src/services/neapolitanService.js';
 import { matchLocalKnowledge, normalizeItalianGamingSlang } from '../src/services/knowledgeEngine.js';
 import { createDatabase } from '../src/db/database.js';
 import { commands } from '../src/commands/index.js';
@@ -671,6 +672,104 @@ test('followUpMatcher: preserves trailing questions, accepts pertinent replies, 
   for (const line of chatter) {
     assert.equal(evaluateFollowUpReply(line, cannedPending).pertinent, false, `Dovrebbe ignorare: "${line}"`);
   }
+});
+
+test('neapolitanService: detects dialect strictly when sure, understands queries/actions/follow-ups', () => {
+  // Standard Italian & borderline/ambiguous phrases MUST NOT trigger isSure
+  const nonSureCases = [
+    'come si fa la rapina in banca',
+    'quanti decoder servono per una mansion',
+    'sposta marco nel canale sotto',
+    'dici a ciro che gli voglio bene',
+    'mo vado in banca',
+    'piglia il trapano',
+    'uagliò come si fa la rapina in banca',
+    'game over',
+    'è sordo',
+  ];
+  for (const phrase of nonSureCases) {
+    const det = detectNeapolitan(phrase);
+    assert.equal(det.isSure, false, `Non dovrebbe essere sicuro per: "${phrase}" (score=${det.score}, matches=${det.matches.join(',')})`);
+  }
+
+  // Unmistakable Neapolitan MUST trigger isSure
+  const sureCases = [
+    'comm stai?',
+    "uagliò tutt'appost?",
+    'addò sta a banca?',
+    'comm se fa a rapina a banca?',
+    'quant decoder ce vonn pe na mansion?',
+    'nun agg capito niente',
+    'fratm jamm a fa e sord',
+    'spost a ciro abbasc',
+    'ricc a ciro ca le vogl ben',
+  ];
+  for (const phrase of sureCases) {
+    const det = detectNeapolitan(phrase);
+    assert.equal(det.isSure, true, `Dovrebbe essere sicuro per: "${phrase}" (score=${det.score}, matches=${det.matches.join(',')})`);
+  }
+
+  // Comprehension + language matching in knowledgeEngine
+  assert.ok(normalizeNeapolitanToItalian('quant decoder ce vonn pe na mansion maxata?').includes('quanti decoder servono'));
+
+  const napRaid = matchLocalKnowledge('quant decoder ce vonn pe na mansion maxata?');
+  assert.ok(napRaid);
+  assert.equal(napRaid.replyInNeapolitan, true);
+  assert.ok(napRaid.answerText.includes('240'));
+  assert.ok(napRaid.speechText.toLowerCase().includes('ce vonn'));
+
+  const napBank = matchLocalKnowledge('addò sta a banca?');
+  assert.ok(napBank);
+  assert.equal(napBank.replyInNeapolitan, true);
+  assert.ok(napBank.speechText.toLowerCase().includes('downtown'));
+
+  const napChat = matchLocalKnowledge('comm stai?');
+  assert.ok(napChat);
+  assert.equal(napChat.replyInNeapolitan, true);
+  assert.ok(napChat.speechText.toLowerCase().includes("tutt'appost"));
+
+  const itChat = matchLocalKnowledge('come stai?');
+  assert.ok(itChat);
+  assert.equal(itChat.replyInNeapolitan, false);
+  assert.equal(itChat.speechText.toLowerCase().includes('uagliò'), false);
+  assert.equal(itChat.speechText.toLowerCase().includes("tutt'appost"), false);
+
+  // Neapolitan voice actions
+  assert.deepEqual(parseVoiceAction('spost a ciro abbasc'), {
+    type: 'move_relative',
+    targetName: 'ciro',
+    direction: 'below',
+  });
+  assert.deepEqual(parseVoiceAction('spost a ciro ncopp'), {
+    type: 'move_relative',
+    targetName: 'ciro',
+    direction: 'above',
+  });
+  assert.deepEqual(parseVoiceAction('miett o ruolo fighter a ciro'), {
+    type: 'role_add',
+    roleName: 'fighter',
+    targetName: 'ciro',
+  });
+  const napMsg = parseVoiceAction('ricc a ciro ca le vogl ben');
+  assert.equal(napMsg?.type, 'deliver_message');
+  assert.equal(napMsg?.targetName, 'ciro');
+  assert.ok(napMsg?.messageText.toLowerCase().includes('voglio bene'));
+
+  // Neapolitan follow-ups
+  const pending = {
+    mode: 'canned',
+    prompt: "Vuo' sapè comm se piglia 'o trapano?",
+    topicQuery: 'rapina banca',
+    contextTokens: buildFollowUpContextTokens(['rapina banca', 'trapano drill caveau']),
+    speechText: "Primma: sblocca 'o trapano.",
+  };
+  assert.equal(evaluateFollowUpReply('e quant custa o trapano?', pending).pertinent, true);
+  assert.equal(evaluateFollowUpReply('addò o trovo?', pending).pertinent, true);
+  assert.deepEqual(evaluateFollowUpReply('nun serve grazie', pending), {
+    pertinent: true,
+    kind: 'negative',
+    resolvedQuery: null,
+  });
 });
 
 test('commands: all 12 slash commands are valid and satisfy Discord limits', () => {

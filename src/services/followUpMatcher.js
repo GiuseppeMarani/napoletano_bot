@@ -1,3 +1,4 @@
+import { normalizeNeapolitanToItalian } from './neapolitanService.js';
 import { normalizeText, tokenizeQuery } from './researchService.js';
 import { isAffirmativeReply, isNegativeReply } from './wakeword.js';
 
@@ -33,7 +34,7 @@ const NEGATIVE_REDIRECT_INTENT = /\b(?:invece|piuttosto|dimmi|spiega|quanto|quan
 const AFFIRMATIVE_REDIRECT_INTENT = /\b(?:quanto|quanti|dove|come|quale|serve|costa|dura|dimmi|spiega)\b/i;
 
 function cleanForMatch(text) {
-  return normalizeText(text)
+  return normalizeText(normalizeNeapolitanToItalian(text))
     .replace(/[.,!?;:"'()[\]{}]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();

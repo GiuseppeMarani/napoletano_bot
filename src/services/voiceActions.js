@@ -1,4 +1,5 @@
 import { PermissionFlagsBits } from 'discord.js';
+import { normalizeNeapolitanToItalian } from './neapolitanService.js';
 import {
   findBestMember,
   findBestRole,
@@ -62,7 +63,7 @@ export function transformMessageForRecipient(rawMsg) {
 }
 
 function fixGluedVoiceWords(text) {
-  return String(text ?? '')
+  return normalizeNeapolitanToItalian(String(text ?? ''))
     .replace(/\binvocale\b/gi, 'in vocale')
     .replace(/\bnelcanale\b/gi, 'nel canale')
     .replace(/\bnellavocale\b/gi, 'nella vocale')
@@ -73,6 +74,7 @@ function fixGluedVoiceWords(text) {
     .replace(/\bquisotto\b/gi, 'qui sotto')
     .replace(/\bquisopra\b/gi, 'qui sopra')
     .replace(/\bsottocanale\b/gi, 'sotto canale')
+    .replace(/^(sposta|porta|metti|manda)\s+a\s+/i, '$1 ')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -180,7 +182,7 @@ function hasMemberPermission(member, perm) {
 
 export async function executeVoiceAction(
   action,
-  { guild, callerMember, currentVoiceChannelId, db, config, deliverVoiceMessageFn },
+  { guild, callerMember, currentVoiceChannelId, db, config, deliverVoiceMessageFn, replyInNeapolitan = false },
 ) {
   const me = guild.members.me ?? await guild.members.fetchMe().catch(() => null);
 
@@ -240,7 +242,9 @@ export async function executeVoiceAction(
       return {
         ok: true,
         title: 'Utente spostato',
-        message: `Fatto! Ho spostato ${target.displayName} in ${destChannel.name}.`,
+        message: replyInNeapolitan
+          ? `Fatt' uagliò! Aggio spostato ${target.displayName} in ${destChannel.name}.`
+          : `Fatto! Ho spostato ${target.displayName} in ${destChannel.name}.`,
       };
     } catch (err) {
       return {
@@ -302,14 +306,18 @@ export async function executeVoiceAction(
         return {
           ok: true,
           title: 'Ruolo assegnato',
-          message: `Fatto! Ho dato il ruolo ${role.name} a ${target.displayName}.`,
+          message: replyInNeapolitan
+            ? `Fatt'! Aggio dato 'o ruolo ${role.name} a ${target.displayName}.`
+            : `Fatto! Ho dato il ruolo ${role.name} a ${target.displayName}.`,
         };
       }
       await target.roles.remove(role);
       return {
         ok: true,
         title: 'Ruolo rimosso',
-        message: `Fatto! Ho tolto il ruolo ${role.name} a ${target.displayName}.`,
+        message: replyInNeapolitan
+          ? `Fatt'! Aggio levato 'o ruolo ${role.name} a ${target.displayName}.`
+          : `Fatto! Ho tolto il ruolo ${role.name} a ${target.displayName}.`,
       };
     } catch (err) {
       return {
@@ -346,7 +354,9 @@ export async function executeVoiceAction(
       return {
         ok: true,
         title: 'Messaggio consegnato',
-        message: `Fatto! Sono andato da ${target.displayName} in ${target.voice.channel.name} e gli ho riferito il messaggio.`,
+        message: replyInNeapolitan
+          ? `Fatt'! Songo ghiuto da ${target.displayName} in ${target.voice.channel.name} e l'aggio ditto tutt' cosa.`
+          : `Fatto! Sono andato da ${target.displayName} in ${target.voice.channel.name} e gli ho riferito il messaggio.`,
       };
     } catch (err) {
       return {

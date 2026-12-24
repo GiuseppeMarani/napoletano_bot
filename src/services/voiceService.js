@@ -11,6 +11,7 @@ import { getStyle } from '../data/robrunData.js';
 import { clearChannelSession, recordChannelTurn } from './channelSessionStore.js';
 import { buildFollowUpContextTokens, evaluateFollowUpReply } from './followUpMatcher.js';
 import { answerQuestion } from './knowledgeEngine.js';
+import { detectNeapolitan } from './neapolitanService.js';
 import {
   computePcmRms,
   getActiveSttProvider,
@@ -188,6 +189,13 @@ async function processUserAudio(session, userId, pcmBuffer) {
   let query = '';
   let skipVoiceActions = false;
   let reqEpoch = session.speechEpoch;
+  let replyInNeapolitan = false;
+
+  const logIfNeapolitan = (nap) => {
+    if (nap?.isSure) {
+      console.log(`[voice:${session.voiceChannelName}] 🌋 Napoletano rilevato con certezza (score=${nap.score}: ${nap.matches.join(', ')})`);
+    }
+  };
 
   const handlePendingEvaluation = async (evaluation, sourceText) => {
     if (isBusySpeaking) {
@@ -200,7 +208,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
     session.lastActivity = transcript;
 
     if (evaluation.kind === 'negative') {
-      const reply = style.id === 'napoletano' ? 'Va bene uagliò, quando vuoi!' : 'Va bene, a posto così!';
+      const reply = replyInNeapolitan ? "Va buò uagliò, quann vuo'!" : 'Va bene, quando vuoi!';
       enqueueSpeech(session, reply);
       return { handled: true };
     }
@@ -239,6 +247,13 @@ async function processUserAudio(session, userId, pcmBuffer) {
       return;
     }
 
+    const followUpNap = detectNeapolitan(transcript);
+    logIfNeapolitan(followUpNap);
+    const wordCount = transcript.trim().split(/\s+/).filter(Boolean).length;
+    replyInNeapolitan = followUpNap.isSure
+      ? true
+      : (wordCount <= 3 ? Boolean(pending.replyInNeapolitan) : false);
+
     const outcome = await handlePendingEvaluation(evaluation, transcript);
     if (outcome.handled) return;
   } else {
@@ -260,10 +275,19 @@ async function processUserAudio(session, userId, pcmBuffer) {
       return;
     }
 
+    // Detect Neapolitan ONLY on the spoken query (never on the wakeword "Napoletano" itself!)
+    const napDetect = detectNeapolitan(query);
+    logIfNeapolitan(napDetect);
+    replyInNeapolitan = napDetect.isSure;
+
     // Bypass query.length < 3 for "Napoletano sì" / "Napoletano no" when a follow-up question is active
     if (parsed.matched && hasActivePending && query && (isAffirmativeReply(query) || isNegativeReply(query))) {
       const evaluation = evaluateFollowUpReply(query, pending);
       if (evaluation.pertinent) {
+        const wordCount = query.trim().split(/\s+/).filter(Boolean).length;
+        if (!napDetect.isSure && wordCount <= 3) {
+          replyInNeapolitan = Boolean(pending.replyInNeapolitan);
+        }
         const outcome = await handlePendingEvaluation(evaluation, query);
         if (outcome.handled) return;
       }
@@ -283,8 +307,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
       if (!query || query.length < 3) {
         session.followUpUntil.set(userId, now + SPEAKING_FOLLOW_UP_GRACE_MS);
         const ackEpoch = reqEpoch;
-        const ack = style.id === 'napoletano' ? 'Dimmi uagliò.' : 'Ti ascolto.';
-        enqueueSpeech(session, ack, null, () => {
+        enqueueSpeech(session, 'Dimmi pure.', null, () => {
           if (!session.destroyed && session.speechEpoch === ackEpoch) {
             session.followUpUntil.set(userId, Date.now() + FOLLOW_UP_WINDOW_MS);
           }
@@ -316,6 +339,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
           db: session.db,
           config: session.config,
           deliverVoiceMessageFn: deliverVoiceMessage,
+          replyInNeapolitan,
         });
 
         enqueueSpeech(session, outcome.message);
@@ -351,6 +375,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
       config: session.config,
       guildId: session.guildId,
       sessionKey: session.sessionKey,
+      replyInNeapolitan,
     });
 
     // Drop superseded answer if the user interrupted again while we were fetching it
@@ -372,6 +397,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
         mode: result.followUp.mode || (result.followUp.speechText ? 'canned' : 'open'),
         topicQuery: result.followUp.topicQuery || query,
         contextTokens,
+        replyInNeapolitan: Boolean(result.replyInNeapolitan ?? replyInNeapolitan),
         epoch: reqEpoch,
         expiresAt: graceExpires,
       });

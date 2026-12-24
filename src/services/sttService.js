@@ -190,7 +190,7 @@ async function transcribeWithLocalWhisper(pcmBuffer, config = {}) {
   return task;
 }
 
-const WHISPER_PROMPT = 'Napoletano, Rob Run, Looty Bay, Highlands, Sit-Down, Decoder, Fusibili, NAPL, Grand Hotel, Art Gallery, Lenny.';
+const WHISPER_PROMPT = "Napoletano, uagliò, comm stai, tutt'appost, addò, quant, comm se fa, ce vonn, nun, fratm, abbasc, Rob Run, Looty Bay, Highlands, Sit-Down, Decoder, Fusibili, NAPL, Grand Hotel, Art Gallery, Lenny.";
 
 async function transcribeWithOpenAiCompat(url, apiKey, model, wavBuffer) {
   const form = new FormData();
@@ -220,7 +220,7 @@ async function transcribeWithGemini(apiKey, wavBuffer) {
       {
         parts: [
           {
-            text: `Trascrivi fedelmente in italiano solo le parole pronunciate nell'audio (contesto: videogioco Rob Run; termini possibili: ${WHISPER_PROMPT}). Restituisci solo il testo trascritto, senza commenti. Se è silenzio o rumore, restituisci stringa vuota.`,
+            text: `Trascrivi fedelmente in italiano o dialetto napoletano solo le parole pronunciate nell'audio (contesto: videogioco Rob Run; termini possibili: ${WHISPER_PROMPT}). Restituisci solo il testo trascritto, senza commenti. Se è silenzio o rumore, restituisci stringa vuota.`,
           },
           {
             inline_data: {
