@@ -3,13 +3,14 @@ import { config } from './config.js';
 import { commandsByName } from './commands/index.js';
 import { createDatabase } from './db/database.js';
 import { handleButtonInteraction } from './interactions/buttons.js';
+import { initAntiNuke } from './services/antiNukeService.js';
 import { warmUpResearchCache } from './services/researchService.js';
 import { startScheduler } from './services/scheduler.js';
 import { warmUpLocalStt } from './services/sttService.js';
 import { warmUpTts } from './services/ttsService.js';
 import { initAutoVoiceManager } from './services/voiceAutoManager.js';
 import { destroyVoicePool, initVoicePool } from './services/voicePool.js';
-import { disconnectAllVoice } from './services/voiceService.js';
+import { disconnectAllVoice, speakToUserInGuild } from './services/voiceService.js';
 
 if (!config.discordToken) {
   console.error('❌ DISCORD_TOKEN non configurato. Copia .env.example in .env e inserisci il token del bot.');
@@ -18,71 +19,86 @@ if (!config.discordToken) {
 
 const db = createDatabase(config.dbPath);
 
-const client = new Client({
-  intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
-});
+function createBotClient(withMessageContent = true) {
+  const intents = [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.GuildMessages,
+  ];
+  if (withMessageContent) {
+    intents.push(GatewayIntentBits.MessageContent);
+  }
+  return new Client({ intents });
+}
 
+let activeClient = null;
 let stopScheduler = null;
+let stopAntiNuke = null;
 let autoVoiceManager = null;
 
-client.once(Events.ClientReady, async (readyClient) => {
-  console.log(`✅ Bot NAPL online come ${readyClient.user.tag} su ${readyClient.guilds.cache.size} server.`);
-  const workers = await initVoicePool(readyClient, config.voiceWorkerTokens);
-  console.log(`🎙️ Voice pool pronto: ${workers.length} bot worker disponibili per canali vocali simultanei.`);
-  warmUpLocalStt(config);
-  warmUpResearchCache(config);
-  warmUpTts(config.ttsVoice);
-  autoVoiceManager = initAutoVoiceManager(readyClient, db, config);
-  autoVoiceManager.sweepOccupiedChannels();
-  stopScheduler = startScheduler(client, db, config);
-});
+function wireClientEvents(client) {
+  client.once(Events.ClientReady, async (readyClient) => {
+    console.log(`✅ Bot NAPL online come ${readyClient.user.tag} su ${readyClient.guilds.cache.size} server.`);
+    const workers = await initVoicePool(readyClient, config.voiceWorkerTokens);
+    console.log(`🎙️ Voice pool pronto: ${workers.length} bot worker disponibili per canali vocali simultanei.`);
+    warmUpLocalStt(config);
+    warmUpResearchCache(config);
+    warmUpTts(config.ttsVoice);
+    stopAntiNuke = initAntiNuke(readyClient, db);
+    autoVoiceManager = initAutoVoiceManager(readyClient, db, config);
+    autoVoiceManager.sweepOccupiedChannels();
+    stopScheduler = startScheduler(readyClient, db, config, {
+      speakToUserFn: speakToUserInGuild,
+    });
+  });
 
-client.on(Events.InteractionCreate, async (interaction) => {
-  try {
-    if (interaction.isChatInputCommand()) {
-      const command = commandsByName.get(interaction.commandName);
-      if (!command) {
-        await interaction.reply({ content: 'Comando non riconosciuto.', flags: MessageFlags.Ephemeral });
-        return;
-      }
-      if (!interaction.inGuild()) {
-        await interaction.reply({
-          content: 'Questo bot funziona solo all\'interno di un server Discord.',
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-      await command.execute(interaction, { db, config });
-      return;
-    }
-
-    if (interaction.isButton()) {
-      if (!interaction.inGuild()) {
-        await interaction.reply({
-          content: 'Questa azione è disponibile solo dentro un server Discord.',
-          flags: MessageFlags.Ephemeral,
-        });
-        return;
-      }
-      await handleButtonInteraction(interaction, db);
-    }
-  } catch (err) {
-    console.error('[interaction] Errore:', err);
-    const errorPayload = {
-      content: '❌ Si è verificato un errore durante l\'esecuzione del comando. Riprova tra poco.',
-      flags: MessageFlags.Ephemeral,
-    };
+  client.on(Events.InteractionCreate, async (interaction) => {
     try {
-      if (interaction.replied || interaction.deferred) {
-        await interaction.followUp(errorPayload);
-      } else {
-        await interaction.reply(errorPayload);
+      if (interaction.isChatInputCommand()) {
+        const command = commandsByName.get(interaction.commandName);
+        if (!command) {
+          await interaction.reply({ content: 'Comando non riconosciuto.', flags: MessageFlags.Ephemeral });
+          return;
+        }
+        if (!interaction.inGuild()) {
+          await interaction.reply({
+            content: 'Questo bot funziona solo all\'interno di un server Discord.',
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await command.execute(interaction, { db, config });
+        return;
       }
-    } catch {
-      // Ignore secondary reply failures (e.g. expired interaction token)
+
+      if (interaction.isButton()) {
+        if (!interaction.inGuild()) {
+          await interaction.reply({
+            content: 'Questa azione è disponibile solo dentro un server Discord.',
+            flags: MessageFlags.Ephemeral,
+          });
+          return;
+        }
+        await handleButtonInteraction(interaction, db);
+      }
+    } catch (err) {
+      console.error('[interaction] Errore:', err);
+      const errorPayload = {
+        content: '❌ Si è verificato un errore durante l\'esecuzione del comando. Riprova tra poco.',
+        flags: MessageFlags.Ephemeral,
+      };
+      try {
+        if (interaction.replied || interaction.deferred) {
+          await interaction.followUp(errorPayload);
+        } else {
+          await interaction.reply(errorPayload);
+        }
+      } catch {
+        // Ignore secondary reply failures (e.g. expired interaction token)
+      }
     }
-  }
-});
+  });
+}
 
 let shuttingDown = false;
 async function shutdown(signal) {
@@ -91,10 +107,11 @@ async function shutdown(signal) {
   console.log(`\n🛑 Ricevuto ${signal}, arresto ordinato in corso...`);
   try {
     stopScheduler?.();
+    stopAntiNuke?.();
     autoVoiceManager?.stop();
     disconnectAllVoice();
     await destroyVoicePool();
-    await client.destroy();
+    await activeClient?.destroy();
     db.close();
   } catch (err) {
     console.error('Errore durante lo shutdown:', err);
@@ -106,7 +123,29 @@ async function shutdown(signal) {
 process.on('SIGINT', () => void shutdown('SIGINT'));
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
 
-client.login(config.discordToken).catch((err) => {
+async function start() {
+  try {
+    activeClient = createBotClient(true);
+    wireClientEvents(activeClient);
+    await activeClient.login(config.discordToken);
+  } catch (err) {
+    if (/disallowed intent/i.test(String(err?.message || ''))) {
+      console.warn('⚠️ Message Content Intent non attivo nel Developer Portal: avvio in modalità compatibile (attivalo per riassunti chat completi).');
+      try {
+        await activeClient?.destroy();
+      } catch {
+        // ignore
+      }
+      activeClient = createBotClient(false);
+      wireClientEvents(activeClient);
+      await activeClient.login(config.discordToken);
+      return;
+    }
+    throw err;
+  }
+}
+
+start().catch((err) => {
   console.error('❌ Login Discord fallito:', err);
   db.close();
   process.exit(1);

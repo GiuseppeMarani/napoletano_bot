@@ -1,4 +1,6 @@
 import { getStyle, LINKS } from '../data/robrunData.js';
+import { sendDirectMessage } from './dmService.js';
+import { checkItemStatDiffs, fetchRobRunNewsAndVideos, summarizePatchNotes } from './monitorService.js';
 import {
   formatRomeDateTime,
   getBusinessSitDownStatus,
@@ -10,6 +12,8 @@ import { fetchPatchNotes } from './steamService.js';
 import { COLORS, createBaseEmbed, truncate } from '../utils/embeds.js';
 
 const MINUTE_MS = 60 * 1000;
+const FEED_INTERVAL_MS = 30 * MINUTE_MS;
+const DIFF_INTERVAL_MS = 6 * 60 * MINUTE_MS;
 
 async function safeSendChannel(client, channelId, payload) {
   if (!channelId) return false;
@@ -26,8 +30,53 @@ async function safeSendChannel(client, channelId, payload) {
   }
 }
 
-export function startScheduler(client, db, config) {
+export function startScheduler(client, db, config, { speakToUserFn = null } = {}) {
   let running = false;
+  let remindersRunning = false;
+  let lastFeedCheck = 0;
+  let lastDiffCheck = 0;
+
+  async function tickReminders() {
+    if (remindersRunning) return;
+    remindersRunning = true;
+    try {
+      const due = db.getDueReminders(Date.now());
+      for (const rem of due) {
+        db.markReminderDone(rem.id);
+        const spokenText = `Promemoria: ${rem.text}.`;
+
+        // 1. Try speaking directly in the user's current voice channel
+        let spokeInVoice = false;
+        if (typeof speakToUserFn === 'function') {
+          try {
+            spokeInVoice = Boolean(speakToUserFn({ guildId: rem.guild_id, userId: rem.user_id, text: spokenText }));
+          } catch {
+            spokeInVoice = false;
+          }
+        }
+
+        // 2. Always send DM as reliable delivery (fallback to original text channel if DM closed)
+        let dmOk = false;
+        try {
+          const user = await client.users.fetch(rem.user_id);
+          const dmRes = await sendDirectMessage(user, `⏰ **Promemoria:** ${rem.text}`);
+          dmOk = dmRes.ok;
+        } catch {
+          dmOk = false;
+        }
+
+        if (!spokeInVoice && !dmOk && rem.channel_id) {
+          await safeSendChannel(client, rem.channel_id, {
+            content: `<@${rem.user_id}> ⏰ **Promemoria:** ${rem.text}`,
+          });
+        }
+      }
+    } catch (err) {
+      console.warn('[scheduler] Errore tick promemoria:', err.message);
+    } finally {
+      remindersRunning = false;
+    }
+  }
 
   async function tick() {
     if (running) return;
@@ -38,6 +87,7 @@ export function startScheduler(client, db, config) {
       if (guilds.length === 0) return;
 
       const now = new Date();
+      const nowMs = now.getTime();
       const needsPatch = guilds.some((g) => Boolean(g.patch_channel_id));
       let latestPatch = null;
 
@@ -57,17 +107,17 @@ export function startScheduler(client, db, config) {
         const roleMention = settings.clan_role_id ? `<@&${settings.clan_role_id}>` : '';
         const allowedMentions = settings.clan_role_id ? { roles: [settings.clan_role_id] } : { roles: [] };
 
-        // 1. Steam patch notes check
+        // 1. Steam patch notes check (with Italian tactical summary!)
         if (settings.patch_channel_id && latestPatch) {
           if (!settings.last_patch_gid) {
-            // Seed silently on first run to avoid spamming old announcements
             db.upsertGuildSettings(settings.guild_id, { last_patch_gid: latestPatch.gid });
           } else if (settings.last_patch_gid !== latestPatch.gid) {
+            const summaryIt = await summarizePatchNotes(latestPatch, config).catch(() => latestPatch.summary);
             const embed = createBaseEmbed(settings.style, COLORS.napl)
               .setTitle(`${style.patchAlertTitle}`)
               .setURL(latestPatch.url)
               .setDescription(
-                `**${truncate(latestPatch.title, 200)}**\n\n${truncate(latestPatch.summary || 'Apri il link per le note complete.', 1200)}`,
+                `**${truncate(latestPatch.title, 200)}**\n\n${truncate(summaryIt || latestPatch.summary || 'Apri il link per le note complete.', 1200)}`,
               )
               .addFields(
                 { name: 'Pubblicata', value: `<t:${latestPatch.dateUnix}:R>`, inline: true },
@@ -156,6 +206,45 @@ export function startScheduler(client, db, config) {
           }
         }
       }
+
+      // 4. ROB RUN News, Hotfixes & Video Feed (every 30 min)
+      if (nowMs - lastFeedCheck >= FEED_INTERVAL_MS) {
+        lastFeedCheck = nowMs;
+        const newFeedItems = await fetchRobRunNewsAndVideos(db, config).catch(() => []);
+        if (newFeedItems.length > 0) {
+          for (const settings of guilds) {
+            const targetCh = settings.patch_channel_id || settings.alerts_channel_id;
+            if (!targetCh) continue;
+            for (const item of newFeedItems.slice(0, 3)) {
+              const embed = createBaseEmbed(settings.style, COLORS.info)
+                .setTitle(`📡 ${item.type === 'video' ? 'Nuovo Video' : 'Novità'} ROB RUN — ${truncate(item.title, 120)}`)
+                .setURL(item.url)
+                .setDescription(`Fonte: **${item.source}**\n[Apri collegamento](${item.url})`);
+              await safeSendChannel(client, targetCh, { embeds: [embed] });
+            }
+          }
+        }
+      }
+
+      // 5. Silent Item Price & Stat Diff Monitor (every 6 hours)
+      if (nowMs - lastDiffCheck >= DIFF_INTERVAL_MS) {
+        lastDiffCheck = nowMs;
+        const changes = await checkItemStatDiffs(db).catch(() => []);
+        if (changes.length > 0) {
+          const lines = changes.map((c) => {
+            const detail = c.diffs.map((d) => `${d.label}: \`${d.before}\` → \`${d.after}\``).join(', ');
+            return `• **[${c.name}](${c.url})** — ${detail}`;
+          }).join('\n');
+          for (const settings of guilds) {
+            const targetCh = settings.patch_channel_id || settings.alerts_channel_id;
+            if (!targetCh) continue;
+            const embed = createBaseEmbed(settings.style, COLORS.war)
+              .setTitle('📊 Variazione Prezzi/Statistiche ROB RUN rilevata!')
+              .setDescription(truncate(lines, 3500));
+            await safeSendChannel(client, targetCh, { embeds: [embed] });
+          }
+        }
+      }
     } catch (err) {
       console.error('[scheduler] Errore imprevisto nel ciclo:', err);
     } finally {
@@ -163,7 +252,6 @@ export function startScheduler(client, db, config) {
     }
   }
 
-  // Initial check shortly after startup, then on interval
   const kickoff = setTimeout(() => {
     void tick();
   }, 10_000);
@@ -174,8 +262,14 @@ export function startScheduler(client, db, config) {
   }, config.pollIntervalMs);
   interval.unref?.();
 
+  const reminderInterval = setInterval(() => {
+    void tickReminders();
+  }, 15_000);
+  reminderInterval.unref?.();
+
   return () => {
     clearTimeout(kickoff);
     clearInterval(interval);
+    clearInterval(reminderInterval);
   };
 }

@@ -9,6 +9,8 @@ import * as guida from './guida.js';
 import * as stato from './stato.js';
 import * as chiedi from './chiedi.js';
 import * as voce from './voce.js';
+import * as dm from './dm.js';
+import * as hub from './hub.js';
 import * as aiuto from './aiuto.js';
 
 export const commands = [
@@ -23,6 +25,8 @@ export const commands = [
   stato,
   chiedi,
   voce,
+  dm,
+  hub,
   aiuto,
 ];
 

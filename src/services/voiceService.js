@@ -12,6 +12,7 @@ import { clearChannelSession, recordChannelTurn } from './channelSessionStore.js
 import { buildFollowUpContextTokens, evaluateFollowUpReply } from './followUpMatcher.js';
 import { answerQuestion } from './knowledgeEngine.js';
 import { detectNeapolitan } from './neapolitanService.js';
+import { checkQuizAnswer, isQuizGiveUp } from './quizService.js';
 import {
   computePcmRms,
   getActiveSttProvider,
@@ -41,6 +42,31 @@ function getSessionVoice(session) {
   return settings.tts_voice || session.config.ttsVoice || DEFAULT_TTS_VOICE;
 }
 
+function getSessionRate(session) {
+  const settings = session.db.getGuildSettings(session.guildId);
+  return settings.tts_rate || session.config.ttsRate || '+0%';
+}
+
+function isStealthActive(session, now = Date.now()) {
+  return Boolean(session && now < (session.stealthUntil || 0));
+}
+
+function deliverVoiceOrStealth(session, text, { voiceName = null, forceVoice = false, onDone = null } = {}) {
+  if (!text || session.destroyed) return false;
+  if (isStealthActive(session) && !forceVoice) {
+    if (typeof onDone === 'function') {
+      try {
+        onDone();
+      } catch {
+        // ignore
+      }
+    }
+    return false;
+  }
+  enqueueSpeech(session, text, voiceName, onDone);
+  return true;
+}
+
 function getGuildSessions(guildId) {
   return [...sessions.values()].filter((s) => s.guildId === guildId && !s.destroyed);
 }
@@ -65,7 +91,7 @@ async function drainTtsQueue(session) {
   let completedNormally = false;
 
   try {
-    const resource = await synthesizeVoiceResource(text, voiceName, session.config.ttsRate || '+0%');
+    const resource = await synthesizeVoiceResource(text, voiceName, getSessionRate(session));
     // Abort stale audio if interrupted while synthesizing
     if (session.destroyed || session.speechEpoch !== myEpoch) {
       resource?.metadata?.kill?.();
@@ -172,6 +198,72 @@ async function processUserAudio(session, userId, pcmBuffer) {
   const parsed = extractWakewordCommand(transcript, session.config.voiceWakeword);
   const now = Date.now();
   const isBusySpeaking = session.speakingNow || session.ttsQueue.length > 0;
+
+  // 0a. Intercom reply capture (forwards reply back to requesting channel!)
+  if (session.intercomReturn && now < session.intercomReturn.expiresAt) {
+    const bridge = session.intercomReturn;
+    session.intercomReturn = null;
+    const responder = session.guild.members.cache.get(userId)?.displayName || 'Qualcuno';
+    const srcSession = sessions.get(bridge.sourceVoiceChannelId);
+    if (srcSession && !srcSession.destroyed) {
+      const forwarded = `Risposta da ${session.voiceChannelName}, ${responder} dice: ${transcript.trim()}.`;
+      deliverVoiceOrStealth(srcSession, forwarded, { forceVoice: true });
+      if (srcSession.textChannel) {
+        const embed = createBaseEmbed(settings.style, COLORS.info)
+          .setTitle(`📡 Intercom — Risposta da ${truncate(session.voiceChannelName, 40)}`)
+          .setDescription(`**${responder}:** ${truncate(transcript.trim(), 500)}`);
+        await srcSession.textChannel.send({ embeds: [embed] }).catch(() => {});
+      }
+    }
+    deliverVoiceOrStealth(session, 'Perfetto, riferisco subito!');
+    return;
+  }
+
+  // 0b. Auto-stealth trigger: same user says "audio" >= 2 times within 20s
+  const audioHits = (transcript.match(/\baudio\b/gi) ?? []).length;
+  if (audioHits > 0) {
+    const prev = (session.audioTriggerHits.get(userId) ?? []).filter((ts) => now - ts < 20_000);
+    for (let i = 0; i < audioHits; i++) prev.push(now);
+    session.audioTriggerHits.set(userId, prev);
+    if (prev.length >= 2) {
+      session.audioTriggerHits.delete(userId);
+      session.stealthUntil = now + 5 * 60_000;
+      stopSpeakingInChannel(session.voiceChannelId);
+      console.log(`[voice:${session.voiceChannelName}] 🤫 Stealth attivata automaticamente ("audio" x2 da ${userId})`);
+      if (session.textChannel) {
+        await session.textChannel.send({
+          content: '🤫 **Modalità stealth attiva (5 min):** ho sentito *"audio"* più volte. Per ora ti rispondo solo in chat (di\' *"Napoletano, torna a parlare"* per riattivare la voce).',
+        }).catch(() => {});
+      }
+      return;
+    }
+  }
+
+  // 0c. Active Quiz ROB RUN answer capture
+  if (!parsed.matched && session.pendingQuiz && now < session.pendingQuiz.expiresAt) {
+    const activeQuiz = session.pendingQuiz;
+    if (isStopCommand(transcript) || isQuizGiveUp(transcript)) {
+      session.pendingQuiz = null;
+      const reveal = `La risposta corretta era: ${activeQuiz.question.a}.`;
+      deliverVoiceOrStealth(session, reveal);
+      return;
+    }
+    if (checkQuizAnswer(transcript, activeQuiz.question)) {
+      session.pendingQuiz = null;
+      const stats = session.db.addQuizScore(session.guildId, userId, 10, true);
+      const winner = session.guild.members.cache.get(userId)?.displayName || 'Campione';
+      const msg = `Esatto ${winner}! Risposta giusta: ${activeQuiz.question.a}. Hai fatto più 10 punti, totale ${stats?.score ?? 10}!`;
+      deliverVoiceOrStealth(session, msg);
+      if (session.textChannel) {
+        const embed = createBaseEmbed(settings.style, COLORS.success)
+          .setTitle('🏆 Quiz ROB RUN — Risposta Corretta!')
+          .setDescription(`<@${userId}> ha indovinato (**${activeQuiz.question.a}**) → **+10 pt** (totale: **${stats?.score ?? 10}** pt).`);
+        await session.textChannel.send({ embeds: [embed] }).catch(() => {});
+      }
+      return;
+    }
+  }
+
   const pending = session.pendingFollowUp.get(userId);
   const hasActivePending = Boolean(pending && now < pending.expiresAt);
   const followUpExpires = session.followUpUntil.get(userId) ?? 0;
@@ -336,13 +428,35 @@ async function processUserAudio(session, userId, pcmBuffer) {
           guild: actionGuild,
           callerMember,
           currentVoiceChannelId: session.voiceChannelId,
+          textChannel: session.textChannel,
           db: session.db,
           config: session.config,
           deliverVoiceMessageFn: deliverVoiceMessage,
+          broadcastVoiceFn: broadcastInGuildVoice,
+          startIntercomFn: startIntercomBridge,
           replyInNeapolitan,
         });
 
-        enqueueSpeech(session, outcome.message);
+        if (outcome.setStealth === true) {
+          session.stealthUntil = Date.now() + 10 * 60_000;
+          stopSpeakingInChannel(session.voiceChannelId);
+        } else if (outcome.setStealth === false) {
+          session.stealthUntil = 0;
+        }
+
+        if (outcome.startQuiz) {
+          session.pendingQuiz = {
+            question: outcome.startQuiz,
+            expiresAt: Date.now() + 60_000,
+          };
+        }
+
+        if (!outcome.stealthOnly) {
+          deliverVoiceOrStealth(session, outcome.message, {
+            voiceName: outcome.voiceNameOverride || null,
+            forceVoice: Boolean(outcome.forceVoice),
+          });
+        }
         if (session.textChannel) {
           const embed = createBaseEmbed(settings.style, outcome.ok ? COLORS.success : COLORS.war)
             .setTitle(`🛠️ ${outcome.title}`)
@@ -403,17 +517,19 @@ async function processUserAudio(session, userId, pcmBuffer) {
       });
       session.followUpUntil.set(userId, graceExpires);
 
-      enqueueSpeech(session, result.speechText, null, () => {
-        const active = session.pendingFollowUp.get(userId);
-        if (active && active.epoch === reqEpoch && !session.destroyed && session.speechEpoch === reqEpoch) {
-          const postSpeechExpires = Date.now() + FOLLOW_UP_WINDOW_MS;
-          active.expiresAt = postSpeechExpires;
-          session.followUpUntil.set(userId, postSpeechExpires);
-          console.log(`[voice:${session.voiceChannelName}] 👂 In attesa risposta follow-up da ${userId} per 25s (senza wakeword): "${active.prompt}"`);
-        }
+      deliverVoiceOrStealth(session, result.speechText, {
+        onDone: () => {
+          const active = session.pendingFollowUp.get(userId);
+          if (active && active.epoch === reqEpoch && !session.destroyed && session.speechEpoch === reqEpoch) {
+            const postSpeechExpires = Date.now() + FOLLOW_UP_WINDOW_MS;
+            active.expiresAt = postSpeechExpires;
+            session.followUpUntil.set(userId, postSpeechExpires);
+            console.log(`[voice:${session.voiceChannelName}] 👂 In attesa risposta follow-up da ${userId} per 25s (senza wakeword): "${active.prompt}"`);
+          }
+        },
       });
     } else {
-      enqueueSpeech(session, result.speechText);
+      deliverVoiceOrStealth(session, result.speechText);
     }
 
     if (session.textChannel) {
@@ -624,6 +740,10 @@ export async function joinGuildVoice({
     followUpUntil: new Map(),
     pendingFollowUp: new Map(),
     lastHandledAt: new Map(),
+    audioTriggerHits: new Map(),
+    stealthUntil: 0,
+    intercomReturn: null,
+    pendingQuiz: null,
     ttsQueue: [],
     speakingNow: false,
     speechEpoch: 0,
@@ -783,6 +903,68 @@ export async function deliverVoiceMessage({
   }
 
   return { delivered: true, joinedTemp: !info.alreadyActive };
+}
+
+export function broadcastInGuildVoice({ guildId, text, excludeChannelId = null, forceVoice = false }) {
+  const guildSessions = getGuildSessions(guildId).filter((s) => s.voiceChannelId !== excludeChannelId);
+  let delivered = 0;
+  for (const s of guildSessions) {
+    if (deliverVoiceOrStealth(s, text, { forceVoice })) {
+      delivered += 1;
+    }
+  }
+  return delivered;
+}
+
+export function speakToUserInGuild({ guildId, userId, text }) {
+  for (const s of getGuildSessions(guildId)) {
+    const ch = s.guild.channels.cache.get(s.voiceChannelId);
+    if (ch?.members?.has?.(userId)) {
+      return deliverVoiceOrStealth(s, text);
+    }
+  }
+  return false;
+}
+
+export async function startIntercomBridge({
+  guildId,
+  sourceVoiceChannelId,
+  targetVoiceChannelId,
+  targetVoiceChannelName,
+  senderName,
+  questionText,
+  db,
+  config,
+}) {
+  let targetSession = sessions.get(targetVoiceChannelId);
+  if (!targetSession || targetSession.guildId !== guildId || targetSession.destroyed) {
+    await joinGuildVoice({
+      guildId,
+      voiceChannelId: targetVoiceChannelId,
+      voiceChannelName: targetVoiceChannelName,
+      textChannel: null,
+      db,
+      config,
+      moveIfBusy: false,
+      silentJoin: true,
+    });
+    targetSession = sessions.get(targetVoiceChannelId);
+  }
+  if (!targetSession) {
+    throw new Error('Impossibile collegare il canale target per l\'intercom.');
+  }
+
+  const prompt = `Intercom da ${senderName}: ${questionText}? Rispondete pure tra poco.`;
+  targetSession.intercomReturn = {
+    sourceVoiceChannelId,
+    expiresAt: Date.now() + SPEAKING_FOLLOW_UP_GRACE_MS,
+  };
+  enqueueSpeech(targetSession, prompt, null, () => {
+    if (targetSession.intercomReturn?.sourceVoiceChannelId === sourceVoiceChannelId) {
+      targetSession.intercomReturn.expiresAt = Date.now() + 18_000;
+    }
+  });
+  return { ok: true };
 }
 
 export function getGuildVoiceStatuses(guildId) {

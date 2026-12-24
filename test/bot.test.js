@@ -18,6 +18,11 @@ import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, extract
 import { buildFollowUpContextTokens, buildQueryFromFollowUpPrompt, evaluateFollowUpReply } from '../src/services/followUpMatcher.js';
 import { detectNeapolitan, normalizeNeapolitanToItalian } from '../src/services/neapolitanService.js';
 import { isRobRunGameQuery, matchLocalKnowledge, normalizeItalianGamingSlang } from '../src/services/knowledgeEngine.js';
+import { evaluateSpokenMath, resolveSpokenTimezone } from '../src/services/calcAndTimeService.js';
+import { diffItemStats, parseRobRunItemStats } from '../src/services/monitorService.js';
+import { checkQuizAnswer, isQuizGiveUp, pickQuizQuestion } from '../src/services/quizService.js';
+import { parseSpokenReminder } from '../src/services/reminderParser.js';
+import { resolveTargetLanguage } from '../src/services/translateService.js';
 import { createDatabase } from '../src/db/database.js';
 import { commands } from '../src/commands/index.js';
 
@@ -844,7 +849,117 @@ test('anti-hallucination & latency: Kefir ROB RUN source filter, game query gate
   assert.equal(trimmedWav.toString('ascii', 8, 12), 'WAVE');
 });
 
-test('commands: all 12 slash commands are valid and satisfy Discord limits', () => {
+test('new clan features: calc/tz, reminders, quiz, item diff, DB CRUD, and voice action parsers', () => {
+  // 1. Spoken calculator & timezone
+  assert.equal(evaluateSpokenMath('quanto fa 27 per 5 più 15?')?.value, 150);
+  assert.equal(evaluateSpokenMath('18 mila per 4')?.value, 72000);
+  assert.equal(evaluateSpokenMath('1 milione e 200 mila diviso 3')?.value, 400000);
+  assert.equal(evaluateSpokenMath('ciao come stai'), null);
+  assert.match(resolveSpokenTimezone('che ore sono in UTC?')?.time || '', /^\d{2}:\d{2}$/);
+  assert.ok(resolveSpokenTimezone('che ore sono a New York?'));
+  assert.ok(resolveSpokenTimezone('che ore sono a Tokyo?'));
+
+  // 2. Spoken reminder parser
+  const baseNow = Date.UTC(2026, 5, 10, 18, 0, 0);
+  const r1 = parseSpokenReminder('ricordami tra 20 minuti di ritirare i cristalli', baseNow);
+  assert.ok(r1);
+  assert.equal(r1.delayMs, 20 * 60_000);
+  assert.ok(r1.text.toLowerCase().includes('cristalli'));
+  const r2 = parseSpokenReminder('timer 2 minuti per il drill', baseNow);
+  assert.ok(r2);
+  assert.equal(r2.delayMs, 2 * 60_000);
+  const r3 = parseSpokenReminder('ricordami alle 21:30 di fare sit-down', baseNow, 'Europe/Rome');
+  assert.ok(r3);
+  assert.ok(r3.remindAt > baseNow);
+
+  // 3. Quiz service
+  const q = pickQuizQuestion(['dec_sec']);
+  assert.ok(q && q.q && q.a);
+  const decQ = { id: 'dec_sec', q: '...', a: '12 secondi', accepted: ['12', 'dodici'] };
+  assert.equal(checkQuizAnswer('dodici secondi', decQ), true);
+  assert.equal(checkQuizAnswer('25', decQ), false);
+  assert.equal(isQuizGiveUp('non lo so passo'), true);
+
+  // 4. Item stat parser & diff detector
+  const statsA = parseRobRunItemStats('Mini Drill Buy price $18,000 Fence value $7,200 Research $100,000 Settlement Lvl II 4 slots');
+  assert.deepEqual(statsA, { buyPrice: 18000, fenceValue: 7200, researchCost: 100000, settlementLevel: 'II', slots: 4 });
+  const statsB = { ...statsA, buyPrice: 20000, researchCost: 120000 };
+  const diffs = diffItemStats(statsA, statsB);
+  assert.equal(diffs.length, 2);
+  assert.equal(diffs[0].field, 'buyPrice');
+
+  // 5. Translator language resolution
+  assert.equal(resolveTargetLanguage('inglese')?.code, 'en');
+  assert.equal(resolveTargetLanguage('spagnolo')?.code, 'es');
+  assert.equal(resolveTargetLanguage('lingua_finta'), null);
+
+  // 6. New SQLite CRUD tables
+  const db = createDatabase(':memory:');
+  try {
+    db.upsertGuildSettings('g1', { tts_rate: '+12%' });
+    assert.equal(db.getGuildSettings('g1').tts_rate, '+12%');
+
+    db.setLennyUnlock('g1', 'u1', 'jammer', 'Jammer');
+    assert.equal(db.findLennyHolders('g1', 'jammer').length, 1);
+    assert.equal(db.removeLennyUnlock('g1', 'u1', 'jammer'), true);
+
+    db.setInventoryItem('g1', 'decoder oro', 'Decoder Oro', 10, 'u1');
+    db.adjustInventoryItem('g1', 'decoder oro', 'Decoder Oro', -3, 'u1');
+    assert.equal(db.getInventoryItem('g1', 'decoder')?.quantity, 7);
+
+    db.setMemberSpecialty('g1', 'u1', 'cecchino');
+    assert.equal(db.findMembersBySpecialty('g1', 'cecch').length, 1);
+
+    db.addQuizScore('g1', 'u1', 10, true);
+    db.addQuizScore('g1', 'u1', 10, true);
+    assert.equal(db.getQuizLeaderboard('g1')[0].score, 20);
+
+    const rem = db.createReminder({ guildId: 'g1', userId: 'u1', text: 'Controlla base', remindAt: Date.now() - 1000 });
+    assert.equal(db.getDueReminders().length, 1);
+    db.markReminderDone(rem.id);
+    assert.equal(db.getDueReminders().length, 0);
+
+    db.upsertItemStatSnapshot('mini-drill', 'Mini Drill', statsA);
+    assert.equal(db.getItemStatSnapshot('mini-drill')?.stats.buyPrice, 18000);
+
+    db.markFeedItemSeen('steam:1', 'Patch 1', 'https://example.com');
+    assert.equal(db.hasSeenFeedItem('steam:1'), true);
+
+    db.saveGuildSnapshot('g1', { channelCount: 5, roleCount: 4 });
+    assert.equal(db.getGuildSnapshot('g1')?.snapshot.channelCount, 5);
+  } finally {
+    db.close();
+  }
+
+  // 7. New voice action parsers
+  assert.equal(parseVoiceAction('modalità stealth')?.type, 'stealth_toggle');
+  assert.equal(parseVoiceAction('rispondi solo in chat')?.enabled, true);
+  assert.equal(parseVoiceAction('torna a parlare')?.enabled, false);
+  assert.equal(parseVoiceAction('usa voce femminile')?.voiceId, 'it-IT-ElsaNeural');
+  assert.equal(parseVoiceAction('parla più lento')?.rate, '-12%');
+  assert.deepEqual(parseVoiceAction('traduci in inglese ci vediamo al ponte'), {
+    type: 'translate_voice',
+    langName: 'inglese',
+    text: 'ci vediamo al ponte',
+  });
+  assert.equal(parseVoiceAction('sos a highlands plot 12')?.type, 'voice_sos');
+  assert.equal(parseVoiceAction('avvisa tutti i canali che tra 5 minuti sit-down')?.type, 'broadcast_voice');
+  assert.equal(parseVoiceAction('scrivi in privato a marco che lo aspetto in base')?.type, 'send_dm');
+  assert.equal(parseVoiceAction('chiedi a vocale 2 se sono pronti')?.type, 'intercom_ask');
+  assert.equal(parseVoiceAction('chiudi la stanza')?.locked, true);
+  assert.equal(parseVoiceAction('riapri la stanza')?.locked, false);
+  assert.equal(parseVoiceAction('abbiamo 12 decoder oro in base')?.type, 'clan_inventory');
+  assert.equal(parseVoiceAction('ho sbloccato jammer da lenny')?.type, 'lenny_tracker');
+  assert.equal(parseVoiceAction('ricordati che ciro è il cecchino')?.type, 'specialty_memory');
+  assert.equal(parseVoiceAction('testa o croce')?.op, 'coin');
+  assert.equal(parseVoiceAction('scegli 3 di noi per la rapina')?.count, 3);
+  assert.equal(parseVoiceAction('fammi una domanda su rob run')?.type, 'quiz_start');
+  assert.equal(parseVoiceAction('cosa mi sono perso')?.type, 'chat_recap');
+  assert.equal(parseVoiceAction('ricordami tra 15 minuti di lavare i soldi')?.type, 'reminder_set');
+  assert.equal(parseVoiceAction('porta tutti qui')?.type, 'mass_move');
+});
+
+test('commands: all 14 slash commands are valid and satisfy Discord limits', () => {
   const seen = new Set();
   const nameRegex = /^[\w-]{1,32}$/;
 
@@ -872,5 +987,5 @@ test('commands: all 12 slash commands are valid and satisfy Discord limits', () 
     checkOptions(json.options);
   }
 
-  assert.equal(commands.length, 12);
+  assert.equal(commands.length, 14);
 });

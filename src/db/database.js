@@ -45,6 +45,7 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
       last_sitdown_alert_key TEXT,
       last_wipe_alert_key TEXT,
       tts_voice TEXT NOT NULL DEFAULT 'it-IT-GiuseppeMultilingualNeural',
+      tts_rate TEXT NOT NULL DEFAULT '+0%',
       auto_voice INTEGER NOT NULL DEFAULT 1
     );
 
@@ -101,12 +102,83 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
       last_greeted_at INTEGER NOT NULL,
       PRIMARY KEY (guild_id, user_id)
     );
+
+    CREATE TABLE IF NOT EXISTS lenny_unlocks (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      item_key TEXT NOT NULL,
+      item_name TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, user_id, item_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS clan_inventory (
+      guild_id TEXT NOT NULL,
+      item_key TEXT NOT NULL,
+      item_name TEXT NOT NULL,
+      quantity INTEGER NOT NULL DEFAULT 0,
+      updated_by TEXT,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, item_key)
+    );
+
+    CREATE TABLE IF NOT EXISTS member_specialties (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      specialty TEXT NOT NULL,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS quiz_scores (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      score INTEGER NOT NULL DEFAULT 0,
+      correct_count INTEGER NOT NULL DEFAULT 0,
+      updated_at INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS reminders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      channel_id TEXT,
+      voice_channel_id TEXT,
+      text TEXT NOT NULL,
+      remind_at INTEGER NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS item_stat_snapshots (
+      item_slug TEXT PRIMARY KEY,
+      item_name TEXT NOT NULL,
+      stats_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS seen_feed_items (
+      feed_key TEXT PRIMARY KEY,
+      title TEXT NOT NULL,
+      url TEXT,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS guild_snapshots (
+      guild_id TEXT PRIMARY KEY,
+      snapshot_json TEXT NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `);
 
   // Safe migrations for existing SQLite databases
   const cols = db.prepare('PRAGMA table_info(guild_settings)').all();
   if (!cols.some((c) => c.name === 'tts_voice')) {
     db.exec(`ALTER TABLE guild_settings ADD COLUMN tts_voice TEXT NOT NULL DEFAULT '${DEFAULT_TTS_VOICE}';`);
+  }
+  if (!cols.some((c) => c.name === 'tts_rate')) {
+    db.exec(`ALTER TABLE guild_settings ADD COLUMN tts_rate TEXT NOT NULL DEFAULT '+0%';`);
   }
   if (!cols.some((c) => c.name === 'auto_voice')) {
     db.exec('ALTER TABLE guild_settings ADD COLUMN auto_voice INTEGER NOT NULL DEFAULT 1;');
@@ -128,6 +200,7 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
     last_sitdown_alert_key: null,
     last_wipe_alert_key: null,
     tts_voice: DEFAULT_TTS_VOICE,
+    tts_rate: '+0%',
     auto_voice: 1,
   });
 
@@ -146,6 +219,7 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
     'last_sitdown_alert_key',
     'last_wipe_alert_key',
     'tts_voice',
+    'tts_rate',
     'auto_voice',
   ]);
 
@@ -155,8 +229,8 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
     INSERT INTO guild_settings (
       guild_id, style, region, server_name, wipe_weekday, wipe_hour_utc, wipe_minute_utc,
       alerts_channel_id, sos_channel_id, patch_channel_id, clan_role_id,
-      last_patch_gid, last_sitdown_alert_key, last_wipe_alert_key, tts_voice, auto_voice
-    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      last_patch_gid, last_sitdown_alert_key, last_wipe_alert_key, tts_voice, tts_rate, auto_voice
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(guild_id) DO UPDATE SET
       style = excluded.style,
       region = excluded.region,
@@ -172,6 +246,7 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
       last_sitdown_alert_key = excluded.last_sitdown_alert_key,
       last_wipe_alert_key = excluded.last_wipe_alert_key,
       tts_voice = excluded.tts_voice,
+      tts_rate = excluded.tts_rate,
       auto_voice = excluded.auto_voice
   `);
 
@@ -241,6 +316,88 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
       last_greeted_at = excluded.last_greeted_at
   `);
 
+  const stmtUpsertLenny = db.prepare(`
+    INSERT INTO lenny_unlocks (guild_id, user_id, item_key, item_name, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(guild_id, user_id, item_key) DO UPDATE SET
+      item_name = excluded.item_name,
+      updated_at = excluded.updated_at
+  `);
+  const stmtDeleteLenny = db.prepare('DELETE FROM lenny_unlocks WHERE guild_id = ? AND user_id = ? AND item_key = ?');
+  const stmtListLennyAll = db.prepare('SELECT * FROM lenny_unlocks WHERE guild_id = ? ORDER BY item_name ASC, updated_at DESC');
+  const stmtListLennyUser = db.prepare('SELECT * FROM lenny_unlocks WHERE guild_id = ? AND user_id = ? ORDER BY item_name ASC');
+
+  const stmtGetInv = db.prepare('SELECT * FROM clan_inventory WHERE guild_id = ? AND item_key = ?');
+  const stmtListInv = db.prepare('SELECT * FROM clan_inventory WHERE guild_id = ? ORDER BY item_name ASC');
+  const stmtUpsertInv = db.prepare(`
+    INSERT INTO clan_inventory (guild_id, item_key, item_name, quantity, updated_by, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(guild_id, item_key) DO UPDATE SET
+      item_name = excluded.item_name,
+      quantity = excluded.quantity,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at
+  `);
+
+  const stmtUpsertSpecialty = db.prepare(`
+    INSERT INTO member_specialties (guild_id, user_id, specialty, updated_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(guild_id, user_id) DO UPDATE SET
+      specialty = excluded.specialty,
+      updated_at = excluded.updated_at
+  `);
+  const stmtListSpecialties = db.prepare('SELECT * FROM member_specialties WHERE guild_id = ? ORDER BY updated_at DESC');
+
+  const stmtAddQuizScore = db.prepare(`
+    INSERT INTO quiz_scores (guild_id, user_id, score, correct_count, updated_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(guild_id, user_id) DO UPDATE SET
+      score = score + excluded.score,
+      correct_count = correct_count + excluded.correct_count,
+      updated_at = excluded.updated_at
+  `);
+  const stmtQuizLeaderboard = db.prepare('SELECT * FROM quiz_scores WHERE guild_id = ? ORDER BY score DESC, correct_count DESC LIMIT ?');
+
+  const stmtCreateReminder = db.prepare(`
+    INSERT INTO reminders (guild_id, user_id, channel_id, voice_channel_id, text, remind_at, status, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, 'pending', ?)
+  `);
+  const stmtGetReminder = db.prepare('SELECT * FROM reminders WHERE id = ?');
+  const stmtListPendingRemindersAll = db.prepare("SELECT * FROM reminders WHERE guild_id = ? AND status = 'pending' ORDER BY remind_at ASC");
+  const stmtListPendingRemindersUser = db.prepare("SELECT * FROM reminders WHERE guild_id = ? AND user_id = ? AND status = 'pending' ORDER BY remind_at ASC");
+  const stmtGetDueReminders = db.prepare("SELECT * FROM reminders WHERE status = 'pending' AND remind_at <= ? ORDER BY remind_at ASC");
+  const stmtMarkReminderDone = db.prepare("UPDATE reminders SET status = 'done' WHERE id = ?");
+
+  const stmtGetItemSnap = db.prepare('SELECT * FROM item_stat_snapshots WHERE item_slug = ?');
+  const stmtListItemSnaps = db.prepare('SELECT * FROM item_stat_snapshots ORDER BY item_name ASC');
+  const stmtUpsertItemSnap = db.prepare(`
+    INSERT INTO item_stat_snapshots (item_slug, item_name, stats_json, updated_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(item_slug) DO UPDATE SET
+      item_name = excluded.item_name,
+      stats_json = excluded.stats_json,
+      updated_at = excluded.updated_at
+  `);
+
+  const stmtHasFeed = db.prepare('SELECT 1 FROM seen_feed_items WHERE feed_key = ?');
+  const stmtInsertFeed = db.prepare(`
+    INSERT OR IGNORE INTO seen_feed_items (feed_key, title, url, created_at)
+    VALUES (?, ?, ?, ?)
+  `);
+  const stmtListFeed = db.prepare('SELECT * FROM seen_feed_items ORDER BY created_at DESC LIMIT ?');
+
+  const stmtSaveGuildSnap = db.prepare(`
+    INSERT INTO guild_snapshots (guild_id, snapshot_json, updated_at)
+    VALUES (?, ?, ?)
+    ON CONFLICT(guild_id) DO UPDATE SET
+      snapshot_json = excluded.snapshot_json,
+      updated_at = excluded.updated_at
+  `);
+  const stmtGetGuildSnap = db.prepare('SELECT * FROM guild_snapshots WHERE guild_id = ?');
+
+  const stmtRecentSos = db.prepare('SELECT * FROM sos_alerts WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?');
+  const stmtRecentEvents = db.prepare('SELECT * FROM clan_events WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?');
+
   function mapSos(row) {
     if (!row) return null;
     return {
@@ -262,7 +419,12 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
     getGuildSettings(guildId) {
       const row = stmtGetSettings.get(guildId);
       return row
-        ? { ...row, tts_voice: row.tts_voice || DEFAULT_TTS_VOICE, auto_voice: row.auto_voice === 0 ? 0 : 1 }
+        ? {
+            ...row,
+            tts_voice: row.tts_voice || DEFAULT_TTS_VOICE,
+            tts_rate: row.tts_rate || '+0%',
+            auto_voice: row.auto_voice === 0 ? 0 : 1,
+          }
         : DEFAULT_SETTINGS(guildId);
     },
 
@@ -290,6 +452,7 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
         next.last_sitdown_alert_key ?? null,
         next.last_wipe_alert_key ?? null,
         next.tts_voice || DEFAULT_TTS_VOICE,
+        next.tts_rate || '+0%',
         next.auto_voice === 0 ? 0 : 1,
       );
       return this.getGuildSettings(guildId);
@@ -465,6 +628,173 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
         if (!userId) continue;
         stmtUpsertSeenUser.run(guildId, userId, now);
       }
+    },
+
+    setLennyUnlock(guildId, userId, itemKey, itemName) {
+      const key = String(itemKey ?? '').trim().toLowerCase();
+      stmtUpsertLenny.run(guildId, userId, key, String(itemName ?? key).trim(), Date.now());
+      return { guild_id: guildId, user_id: userId, item_key: key, item_name: String(itemName ?? key).trim() };
+    },
+
+    removeLennyUnlock(guildId, userId, itemKey) {
+      const res = stmtDeleteLenny.run(guildId, userId, String(itemKey ?? '').trim().toLowerCase());
+      return res.changes > 0;
+    },
+
+    listLennyUnlocks(guildId, userId = null) {
+      const rows = userId
+        ? stmtListLennyUser.all(guildId, userId)
+        : stmtListLennyAll.all(guildId);
+      return rows.map((r) => ({ ...r }));
+    },
+
+    findLennyHolders(guildId, queryKey) {
+      const q = String(queryKey ?? '').trim().toLowerCase();
+      if (!q) return [];
+      return this.listLennyUnlocks(guildId).filter(
+        (r) => r.item_key.includes(q) || r.item_name.toLowerCase().includes(q) || q.includes(r.item_key),
+      );
+    },
+
+    setInventoryItem(guildId, itemKey, itemName, quantity, userId = null) {
+      const key = String(itemKey ?? '').trim().toLowerCase();
+      const qty = Math.max(0, Math.trunc(Number(quantity) || 0));
+      const name = String(itemName ?? key).trim();
+      stmtUpsertInv.run(guildId, key, name, qty, userId, Date.now());
+      return { ...stmtGetInv.get(guildId, key) };
+    },
+
+    adjustInventoryItem(guildId, itemKey, itemName, delta, userId = null) {
+      const key = String(itemKey ?? '').trim().toLowerCase();
+      const existing = stmtGetInv.get(guildId, key);
+      const nextQty = Math.max(0, (existing?.quantity ?? 0) + Math.trunc(Number(delta) || 0));
+      const name = String(itemName || existing?.item_name || key).trim();
+      stmtUpsertInv.run(guildId, key, name, nextQty, userId, Date.now());
+      return { ...stmtGetInv.get(guildId, key) };
+    },
+
+    getInventoryItem(guildId, queryKey) {
+      const q = String(queryKey ?? '').trim().toLowerCase();
+      if (!q) return null;
+      const exact = stmtGetInv.get(guildId, q);
+      if (exact) return { ...exact };
+      const all = this.listInventory(guildId);
+      return all.find((r) => r.item_key.includes(q) || r.item_name.toLowerCase().includes(q) || q.includes(r.item_key)) ?? null;
+    },
+
+    listInventory(guildId) {
+      return stmtListInv.all(guildId).map((r) => ({ ...r }));
+    },
+
+    setMemberSpecialty(guildId, userId, specialty) {
+      const clean = String(specialty ?? '').trim().slice(0, 80);
+      stmtUpsertSpecialty.run(guildId, userId, clean, Date.now());
+      return { guild_id: guildId, user_id: userId, specialty: clean };
+    },
+
+    listMemberSpecialties(guildId) {
+      return stmtListSpecialties.all(guildId).map((r) => ({ ...r }));
+    },
+
+    findMembersBySpecialty(guildId, query) {
+      const q = String(query ?? '').trim().toLowerCase();
+      if (!q) return [];
+      return this.listMemberSpecialties(guildId).filter((r) => r.specialty.toLowerCase().includes(q));
+    },
+
+    addQuizScore(guildId, userId, points = 10, isCorrect = true) {
+      stmtAddQuizScore.run(guildId, userId, Math.trunc(points), isCorrect ? 1 : 0, Date.now());
+      return this.getQuizLeaderboard(guildId, 20).find((r) => r.user_id === userId) ?? null;
+    },
+
+    getQuizLeaderboard(guildId, limit = 10) {
+      return stmtQuizLeaderboard.all(guildId, Math.max(1, Math.trunc(limit))).map((r) => ({ ...r }));
+    },
+
+    createReminder({ guildId, userId, channelId = null, voiceChannelId = null, text, remindAt }) {
+      const res = stmtCreateReminder.run(
+        guildId,
+        userId,
+        channelId,
+        voiceChannelId,
+        String(text ?? '').trim().slice(0, 300),
+        Math.trunc(remindAt),
+        Date.now(),
+      );
+      return { ...stmtGetReminder.get(Number(res.lastInsertRowid)) };
+    },
+
+    listPendingReminders(guildId, userId = null) {
+      const rows = userId
+        ? stmtListPendingRemindersUser.all(guildId, userId)
+        : stmtListPendingRemindersAll.all(guildId);
+      return rows.map((r) => ({ ...r }));
+    },
+
+    getDueReminders(now = Date.now()) {
+      return stmtGetDueReminders.all(Math.trunc(now)).map((r) => ({ ...r }));
+    },
+
+    markReminderDone(id) {
+      stmtMarkReminderDone.run(id);
+    },
+
+    getItemStatSnapshot(slug) {
+      const row = stmtGetItemSnap.get(slug);
+      if (!row) return null;
+      try {
+        return { ...row, stats: JSON.parse(row.stats_json || '{}') };
+      } catch {
+        return { ...row, stats: {} };
+      }
+    },
+
+    upsertItemStatSnapshot(slug, itemName, statsObj) {
+      stmtUpsertItemSnap.run(slug, itemName, JSON.stringify(statsObj ?? {}), Date.now());
+    },
+
+    listItemStatSnapshots() {
+      return stmtListItemSnaps.all().map((r) => {
+        try {
+          return { ...r, stats: JSON.parse(r.stats_json || '{}') };
+        } catch {
+          return { ...r, stats: {} };
+        }
+      });
+    },
+
+    hasSeenFeedItem(key) {
+      return Boolean(stmtHasFeed.get(key));
+    },
+
+    markFeedItemSeen(key, title, url = null) {
+      stmtInsertFeed.run(key, String(title ?? '').slice(0, 200), url, Date.now());
+    },
+
+    listRecentFeedItems(limit = 10) {
+      return stmtListFeed.all(Math.max(1, Math.trunc(limit))).map((r) => ({ ...r }));
+    },
+
+    saveGuildSnapshot(guildId, snapshotObj) {
+      stmtSaveGuildSnap.run(guildId, JSON.stringify(snapshotObj ?? {}), Date.now());
+    },
+
+    getGuildSnapshot(guildId) {
+      const row = stmtGetGuildSnap.get(guildId);
+      if (!row) return null;
+      try {
+        return { ...row, snapshot: JSON.parse(row.snapshot_json || '{}') };
+      } catch {
+        return null;
+      }
+    },
+
+    listRecentSosAlerts(guildId, limit = 5) {
+      return stmtRecentSos.all(guildId, Math.max(1, Math.trunc(limit))).map(mapSos);
+    },
+
+    listRecentEvents(guildId, limit = 5) {
+      return stmtRecentEvents.all(guildId, Math.max(1, Math.trunc(limit))).map(mapEvent);
     },
 
     close() {

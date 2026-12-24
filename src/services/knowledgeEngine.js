@@ -1,5 +1,7 @@
 import { ARMORS, BUILDINGS, GUIDES, HEISTS, LINKS, WEAPONS } from '../data/robrunData.js';
+import { evaluateSpokenMath, resolveSpokenTimezone } from './calcAndTimeService.js';
 import { getChannelContext, recordChannelTurn } from './channelSessionStore.js';
+import { getLatestPatchSummary } from './monitorService.js';
 import { detectNeapolitan, normalizeNeapolitanToItalian } from './neapolitanService.js';
 import { calculateRaid } from './raidCalculator.js';
 import { formatRomeDateTime, getBusinessSitDownStatus, getNextDistrictSitDown, getNextWipe } from './scheduleService.js';
@@ -131,6 +133,10 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
     return buildQuickReply('Napoletano', reply, isNapl);
   }
   if (/(che ore sono|che ora e|orario di adesso|dimmi l ora)/.test(q)) {
+    const tzMatch = resolveSpokenTimezone(rawQuery);
+    if (tzMatch) {
+      return buildQuickReply(`Orario — ${tzMatch.label}`, tzMatch.speechText, isNapl);
+    }
     const nowIt = new Intl.DateTimeFormat('it-IT', {
       timeZone: config.timezone || 'Europe/Rome',
       hour: '2-digit',
@@ -139,6 +145,14 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
     }).format(new Date());
     const reply = isNapl ? `Songo 'e ${nowIt}, uagliò!` : `Sono le ${nowIt} (ora italiana).`;
     return buildQuickReply('Ora italiana', reply, isNapl);
+  }
+  const tzQuick = resolveSpokenTimezone(rawQuery);
+  if (tzQuick) {
+    return buildQuickReply(`Orario — ${tzQuick.label}`, tzQuick.speechText, isNapl);
+  }
+  const mathQuick = evaluateSpokenMath(rawQuery);
+  if (mathQuick) {
+    return buildQuickReply('Calcolatrice', `\`${mathQuick.expression}\` = **${mathQuick.formatted}**`, isNapl);
   }
   if (/(come faccio soldi|fare soldi|soldi veloci|guadagnare veloce|farm soldi)/.test(q)) {
     const reply = isNapl
@@ -549,6 +563,30 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
       return result;
     } catch {
       // Fall through to web research
+    }
+  }
+
+  // Latest Steam patch / hotfix summary (live, Italian tactical summary)
+  if (/(ultima patch|ultimo aggiornamento|nuova patch|cosa e cambiato|hotfix|ultimo build)/.test(q)) {
+    try {
+      const patchData = await getLatestPatchSummary(config.steamAppId, config);
+      if (patchData?.latest) {
+        const { latest, summaryIt } = patchData;
+        const result = {
+          sourceType: 'web_crossref',
+          title: `Patch Steam — ${latest.title}`,
+          answerText: `${summaryIt}\n\n[Leggi su Steam](${latest.url})`,
+          speechText: cleanSpeechText(`Ultima patch: ${latest.title}. ${summaryIt}`),
+          confidence: 'alta',
+          confidenceLabel: '🟢 Alta (API ufficiale Steam 4262460)',
+          sources: [{ domain: 'store.steampowered.com', title: latest.title, url: latest.url, snippet: latest.summary }],
+          replyInNeapolitan: useNeapolitan,
+        };
+        recordChannelTurn(sessionKey, rawQuery, result.speechText);
+        return result;
+      }
+    } catch {
+      // Fall through cleanly
     }
   }
 

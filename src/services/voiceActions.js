@@ -1,11 +1,18 @@
 import { PermissionFlagsBits } from 'discord.js';
-import { normalizeNeapolitanToItalian } from './neapolitanService.js';
+import { ALL_DISTRICTS_CHOICES } from '../data/robrunData.js';
+import { summarizeRecentGuildActivity } from './chatSummaryService.js';
 import {
   findBestMember,
   findBestRole,
   findBestVoiceChannel,
   findRelativeVoiceChannel,
 } from './discordFuzzy.js';
+import { sendDirectMessage } from './dmService.js';
+import { normalizeNeapolitanToItalian } from './neapolitanService.js';
+import { pickQuizQuestion } from './quizService.js';
+import { parseSpokenReminder } from './reminderParser.js';
+import { resolveTargetLanguage, translateText } from './translateService.js';
+import { buildSosMessagePayload } from '../utils/embeds.js';
 
 function cleanTarget(raw) {
   return String(raw ?? '')
@@ -79,7 +86,33 @@ function fixGluedVoiceWords(text) {
     .trim();
 }
 
-const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad)|di\s+(?:a|ad)|dì\s+(?:a|ad)|vai\s+a\s+dire|manda\s+a\s+dire|avvisa|comunica|riferisci)\b/i;
+const SMALL_NUM_WORDS = {
+  un: 1,
+  uno: 1,
+  una: 1,
+  due: 2,
+  tre: 3,
+  quattro: 4,
+  cinque: 5,
+  sei: 6,
+  sette: 7,
+  otto: 8,
+  nove: 9,
+  dieci: 10,
+  undici: 11,
+  dodici: 12,
+  quindici: 15,
+  venti: 20,
+  trenta: 30,
+};
+
+function parseQty(raw) {
+  const s = String(raw ?? '').toLowerCase().trim();
+  if (/^\d+$/.test(s)) return Number.parseInt(s, 10);
+  return SMALL_NUM_WORDS[s] ?? null;
+}
+
+const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|raduna|riunisci|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad)|di\s+(?:a|ad)|dì\s+(?:a|ad)|vai\s+a\s+dire|manda\s+a\s+dire|avvisa|comunica|riferisci|scrivi\s+in\s+privato|manda\s+un\s+dm|chiedi\s+(?:a|ad|in|nel|nella)|chiudi\s+(?:la|il)|blocca\s+(?:la|il)|riapri\s+(?:la|il)|sblocca\s+(?:la|il)|traduci\s+in|ricordami|metti\s+(?:un\s+)?timer)\b/i;
 
 export function looksLikeVoiceAction(rawQuery) {
   const q = fixGluedVoiceWords(String(rawQuery ?? '').trim());
@@ -89,6 +122,181 @@ export function looksLikeVoiceAction(rawQuery) {
 export function parseVoiceAction(rawQuery) {
   const q = fixGluedVoiceWords(String(rawQuery ?? '').trim().replace(/[.!?]+$/g, ''));
   if (!q) return null;
+
+  // A. Stealth mode toggle
+  if (/\b(?:modalit[aà]\s+stealth|solo\s+in\s+chat|rispondi(?:mi)?\s+solo\s+in\s+chat|attiva\s+stealth|stai\s+in\s+silenzio)\b/i.test(q)) {
+    return { type: 'stealth_toggle', enabled: true };
+  }
+  if (/\b(?:disattiva\s+stealth|togli\s+stealth|esci\s+da(?:lla)?\s+stealth|torna\s+a\s+parlare|parla\s+a\s+voce)\b/i.test(q)) {
+    return { type: 'stealth_toggle', enabled: false };
+  }
+
+  // B. Voice selection & speech rate
+  const voiceChange = q.match(/\b(?:usa|metti|cambia)(?:\s+la)?\s+voce\s+(femminile|maschile|elsa|isabella|diego|giuseppe)\b/i);
+  if (voiceChange) {
+    const pick = voiceChange[1].toLowerCase();
+    const voiceMap = {
+      femminile: 'it-IT-ElsaNeural',
+      elsa: 'it-IT-ElsaNeural',
+      isabella: 'it-IT-IsabellaNeural',
+      maschile: 'it-IT-GiuseppeMultilingualNeural',
+      giuseppe: 'it-IT-GiuseppeMultilingualNeural',
+      diego: 'it-IT-DiegoNeural',
+    };
+    return { type: 'voice_settings', voiceId: voiceMap[pick] };
+  }
+  if (/\bparla\s+(?:pi[uù]\s+)?(?:lento|piano|lentamente)\b/i.test(q)) {
+    return { type: 'voice_settings', rate: '-12%' };
+  }
+  if (/\bparla\s+(?:pi[uù]\s+)?(?:veloce|velocemente|rapido)\b/i.test(q)) {
+    return { type: 'voice_settings', rate: '+12%' };
+  }
+  if (/\bvelocit[aà]\s+normale\b/i.test(q)) {
+    return { type: 'voice_settings', rate: '+0%' };
+  }
+
+  // C. Instant voice translator
+  const trMatch = q.match(/^(?:traduci|come\s+si\s+dice)\s+in\s+([a-zàèéìòù]+)[:\s]+(.+)$/i);
+  if (trMatch) {
+    return { type: 'translate_voice', langName: trMatch[1].trim(), text: trMatch[2].trim() };
+  }
+
+  // D. Voice SOS hand-free
+  const sosMatch = q.match(/^(?:lancia\s+(?:un\s+)?)?(?:sos|allarme\s+raid)\s+(?:a|in|nel|nella|su)?\s*([a-z0-9' -]+?)(?:\s+plot\s*([a-z0-9-]+))?$/i);
+  if (sosMatch && sosMatch[1]) {
+    return {
+      type: 'voice_sos',
+      districtRaw: sosMatch[1].trim(),
+      plot: sosMatch[2]?.trim() || null,
+    };
+  }
+
+  // E. Broadcast across all active voice channels
+  const bcMatch = q.match(/^(?:avvisa|comunica|dici|broadcast)\s+(?:a\s+)?(?:tutti\s+i\s+canali|tutti\s+in\s+vocale|tutti(?:\s+quanto)?)(?:\s+che)?\s+(.+)$/i);
+  if (bcMatch) {
+    return { type: 'broadcast_voice', messageText: bcMatch[1].trim() };
+  }
+
+  // F. Direct Message (DM) via voice
+  const dmMatch = q.match(/^(?:scrivi|manda(?:\s+un)?\s+(?:dm|messaggio\s+privato)|invia(?:\s+un)?\s+dm)\s+(?:in\s+privato\s+)?(?:a|ad)\s+(.+?)\s+(?:che|di|:)\s+(.+)$/i);
+  if (dmMatch) {
+    return { type: 'send_dm', targetName: cleanTarget(dmMatch[1]), messageText: dmMatch[2].trim() };
+  }
+
+  // G. Intercom bridge between channels ("chiedi a Vocale 2 se sono pronti")
+  const intercomRel = q.match(/^chiedi\s+(?:al|nel|in)\s+canale\s+(sotto|sopra)\s+(?:se|di|quanto|quando|che|dove|come)\s+(.+)$/i);
+  if (intercomRel) {
+    return {
+      type: 'intercom_ask',
+      direction: intercomRel[1].toLowerCase() === 'sopra' ? 'above' : 'below',
+      targetName: null,
+      questionText: q.slice(q.indexOf(intercomRel[2]) - 3).trim(),
+    };
+  }
+  const intercomMatch = q.match(/^chiedi\s+(?:a|ad|in|nel|nella)\s+(.+?)\s+(se|di|quando|quanto|dove|come|chi|che)\s+(.+)$/i);
+  if (intercomMatch) {
+    return {
+      type: 'intercom_ask',
+      direction: null,
+      targetName: cleanTarget(intercomMatch[1]),
+      questionText: `${intercomMatch[2]} ${intercomMatch[3]}`.trim(),
+    };
+  }
+
+  // H. Lock / Unlock voice room
+  if (/^(?:chiudi|blocca)\s+(?:la\s+stanza|il\s+canale|questa\s+stanza|questo\s+canale)$/i.test(q)) {
+    return { type: 'room_lock', locked: true };
+  }
+  if (/^(?:riapri|apri|sblocca)\s+(?:la\s+stanza|il\s+canale|questa\s+stanza|questo\s+canale)$/i.test(q)) {
+    return { type: 'room_lock', locked: false };
+  }
+
+  // I. Shared Clan Inventory
+  const invSet = q.match(/^abbiamo\s+(\d+|un|uno|una|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|undici|dodici|quindici|venti|trenta)\s+(.+?)(?:\s+in\s+(?:base|magazzino))?$/i);
+  if (invSet) {
+    const qty = parseQty(invSet[1]);
+    if (qty !== null) {
+      return { type: 'clan_inventory', op: 'set', quantity: qty, itemName: invSet[2].trim() };
+    }
+  }
+  const invAdj = q.match(/^(aggiungi|togli|leva|usa|consuma)\s+(\d+|un|uno|una|due|tre|quattro|cinque|sei|sette|otto|nove|dieci|quindici|venti)\s+(.+?)(?:\s+(?:al|in|dal)\s+(?:base|magazzino))?$/i);
+  if (invAdj && !/\bruolo\b/i.test(q)) {
+    const qty = parseQty(invAdj[2]);
+    if (qty !== null) {
+      const sign = /aggiungi/i.test(invAdj[1]) ? 1 : -1;
+      return { type: 'clan_inventory', op: 'adjust', delta: sign * qty, itemName: invAdj[3].trim() };
+    }
+  }
+  if (/\b(?:cosa\s+abbiamo\s+in\s+magazzino|stato\s+magazzino|elenca\s+(?:il\s+)?magazzino|scorte\s+del\s+clan)\b/i.test(q)) {
+    return { type: 'clan_inventory', op: 'list' };
+  }
+  const invGet = q.match(/^quant[ie]\s+(.+?)\s+(?:abbiamo|ci\s+sono)(?:\s+in\s+(?:base|magazzino))?$/i);
+  if (invGet && !/\b(?:servono|online|giocatori|decoder\s+servono)\b/i.test(q)) {
+    return { type: 'clan_inventory', op: 'get', itemName: invGet[1].trim() };
+  }
+
+  // J. Lenny Tree Clan Tracker
+  const lennyAdd = q.match(/^(?:segna\s+che\s+)?ho\s+sbloccato\s+(.+?)(?:\s+(?:da|su|nell'albero\s+di)\s+lenny)?$/i);
+  if (lennyAdd) {
+    return { type: 'lenny_tracker', op: 'add', itemName: lennyAdd[1].trim() };
+  }
+  const lennyFind = q.match(/^chi(?:\s+del\s+clan)?\s+(?:ha\s+sbloccato|pu[oò]\s+(?:prendere|craftare|fare)|ha)\s+(?:il|la|lo|l'|un|una)?\s*(.+?)(?:\s+da\s+lenny)?$/i);
+  if (lennyFind && !/\b(?:e\s+online|fa\s+|c'e)\b/i.test(q)) {
+    return { type: 'lenny_tracker', op: 'find', itemName: lennyFind[1].trim() };
+  }
+
+  // K. Member Specialty Memory
+  const specSet = q.match(/^ricordati\s+che\s+(.+?)\s+(?:[eè]|fa|usa|gioca\s+da)\s+(?:il\s+|la\s+|un\s+|una\s+)?(.+)$/i);
+  if (specSet) {
+    return { type: 'specialty_memory', op: 'set', targetName: cleanTarget(specSet[1]), specialty: specSet[2].trim() };
+  }
+  const specFind = q.match(/^chi\s+(?:fa(?:\s+il|\s+la|\s+i)?|è\s+(?:il|la))\s+([a-zàèéìòù ]+)$/i);
+  if (specFind && !/\b(?:sei|è\s+online|sta|shadow\s+governor)\b/i.test(q)) {
+    return { type: 'specialty_memory', op: 'find', specialty: specFind[1].trim() };
+  }
+
+  // L. Raffle / Coin Flip / Random Party of 3
+  if (/\btesta\s+o\s+croce\b/i.test(q)) {
+    return { type: 'raffle_party', op: 'coin' };
+  }
+  if (/\b(?:tira|lancia)\s+(?:un\s+)?dado\b/i.test(q)) {
+    return { type: 'raffle_party', op: 'dice' };
+  }
+  const rafflePick = q.match(/^(?:sorteggia|scegli|estrai)\s+(\d+|un|uno|una|due|tre|quattro)\s+(?:di\s+noi|persone|membri|player)?.*$/i);
+  if (rafflePick) {
+    const count = parseQty(rafflePick[1]) ?? 1;
+    return { type: 'raffle_party', op: 'pick', count: Math.min(10, Math.max(1, count)) };
+  }
+
+  // M. Quiz ROB RUN
+  if (/\b(?:fammi\s+una\s+domanda|quiz\s+rob\s*run|avvia\s+(?:il\s+)?quiz|inizia\s+(?:il\s+)?quiz)\b/i.test(q)) {
+    return { type: 'quiz_start' };
+  }
+  if (/\bclassifica\s+quiz\b/i.test(q)) {
+    return { type: 'quiz_leaderboard' };
+  }
+
+  // N. Chat Recap ("Cosa mi sono perso?")
+  if (/\b(?:cosa\s+mi\s+sono\s+perso|cosa\s+[eè]\s+successo\s+(?:oggi\s+)?in\s+chat|riassumi\s+la\s+chat|riassunto\s+chat)\b/i.test(q)) {
+    return { type: 'chat_recap' };
+  }
+
+  // O. Personal Reminders & Voice Timers
+  if (/^(?:ricordami|avvisami|metti\s+(?:un\s+)?timer|timer)\b/i.test(q)) {
+    const parsedRem = parseSpokenReminder(q);
+    if (parsedRem) {
+      return { type: 'reminder_set', ...parsedRem };
+    }
+  }
+
+  // P. Mass Move / Squad Rally
+  const massMove = q.match(/^(?:porta|riunisci|raduna|sposta)\s+tutti(?:\s+i\s+([a-z0-9]+))?\s+(qui|nel\s+canale\s+.+|in\s+.+)$/i);
+  if (massMove) {
+    const destRaw = massMove[2].trim();
+    const isHere = /^qui$/i.test(destRaw);
+    const channelName = isHere ? null : destRaw.replace(/^(?:nel\s+canale|nella\s+vocale|in)\s+/i, '').trim();
+    return { type: 'mass_move', roleName: massMove[1]?.trim() || null, channelName, toHere: isHere };
+  }
 
   // 1. Deliver spoken message to another member in their voice channel
   const msgMatch = q.match(/^(?:dici|di|dì|vai a dire|manda a dire|avvisa|comunica|riferisci)(?:\s+a|\s+ad)?\s+(.+?)\s+(?:che|di)\s+(.+)$/i);
@@ -182,9 +390,377 @@ function hasMemberPermission(member, perm) {
 
 export async function executeVoiceAction(
   action,
-  { guild, callerMember, currentVoiceChannelId, db, config, deliverVoiceMessageFn, replyInNeapolitan = false },
+  {
+    guild,
+    callerMember,
+    currentVoiceChannelId,
+    textChannel = null,
+    db,
+    config,
+    deliverVoiceMessageFn,
+    broadcastVoiceFn = null,
+    startIntercomFn = null,
+    replyInNeapolitan = false,
+  },
 ) {
   const me = guild.members.me ?? await guild.members.fetchMe().catch(() => null);
+  const settings = db.getGuildSettings(guild.id);
+
+  // A. Stealth mode toggle
+  if (action.type === 'stealth_toggle') {
+    return {
+      ok: true,
+      title: action.enabled ? 'Modalità Stealth Attiva' : 'Modalità Vocale Ripristinata',
+      message: action.enabled
+        ? 'Modalità stealth attiva per 10 minuti: ti rispondo solo in chat finché non mi dici di tornare a parlare.'
+        : 'Perfetto, torno a risponderti a voce!',
+      setStealth: action.enabled,
+      stealthOnly: action.enabled,
+    };
+  }
+
+  // B. Voice & speed settings
+  if (action.type === 'voice_settings') {
+    if (action.voiceId) {
+      db.upsertGuildSettings(guild.id, { tts_voice: action.voiceId });
+      return {
+        ok: true,
+        title: 'Voce aggiornata',
+        message: 'Fatto! Ho cambiato la mia voce.',
+        voiceNameOverride: action.voiceId,
+      };
+    }
+    if (action.rate) {
+      db.upsertGuildSettings(guild.id, { tts_rate: action.rate });
+      return {
+        ok: true,
+        title: 'Velocità voce aggiornata',
+        message: action.rate === '-12%' ? 'Va bene, ora parlo più lento.' : (action.rate === '+12%' ? 'Va bene, ora parlo più veloce.' : 'Velocità riportata a normale.'),
+      };
+    }
+  }
+
+  // C. Instant voice translator
+  if (action.type === 'translate_voice') {
+    const lang = resolveTargetLanguage(action.langName);
+    if (!lang) {
+      return { ok: false, title: 'Lingua non supportata', message: `Non conosco la lingua "${action.langName}". Prova inglese, spagnolo, francese, tedesco o russo.` };
+    }
+    const translated = await translateText(action.text, lang.code);
+    return {
+      ok: true,
+      title: `Traduzione (${lang.label})`,
+      message: translated,
+      voiceNameOverride: lang.voice,
+    };
+  }
+
+  // D. Hands-free voice SOS
+  if (action.type === 'voice_sos') {
+    const rawDist = action.districtRaw.toLowerCase();
+    const matchedDistrict = ALL_DISTRICTS_CHOICES.find((d) => d.toLowerCase().includes(rawDist) || rawDist.includes(d.toLowerCase())) || action.districtRaw;
+    const targetChId = settings.sos_channel_id || textChannel?.id || null;
+    const alert = db.createSosAlert({
+      guildId: guild.id,
+      channelId: targetChId || currentVoiceChannelId,
+      authorId: callerMember?.id || 'voice',
+      district: matchedDistrict,
+      plot: action.plot,
+      details: 'SOS lanciato a voce!',
+    });
+
+    if (targetChId) {
+      try {
+        const ch = await guild.client.channels.fetch(targetChId);
+        if (ch?.isTextBased?.()) {
+          const sent = await ch.send(buildSosMessagePayload(alert, settings.style, settings.clan_role_id));
+          db.setSosMessageId(alert.id, sent.id);
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const spokenAlarm = `Allarme raid a ${matchedDistrict}${action.plot ? `, plot ${action.plot}` : ''}! Tutti online corrano in difesa!`;
+    if (typeof broadcastVoiceFn === 'function') {
+      broadcastVoiceFn({ guildId: guild.id, text: spokenAlarm, forceVoice: true });
+    }
+    return {
+      ok: true,
+      title: `🚨 SOS Raid — ${matchedDistrict}`,
+      message: `SOS lanciato a ${matchedDistrict}${action.plot ? ` (${action.plot})` : ''} e segnalato in tutti i canali vocali!`,
+      forceVoice: true,
+    };
+  }
+
+  // E. Broadcast across all active voice channels
+  if (action.type === 'broadcast_voice') {
+    const sender = callerMember?.displayName || 'Qualcuno';
+    const text = `Annuncio da ${sender}: ${action.messageText}`;
+    const count = typeof broadcastVoiceFn === 'function'
+      ? broadcastVoiceFn({ guildId: guild.id, text, forceVoice: false })
+      : 0;
+    return {
+      ok: true,
+      title: 'Broadcast vocale',
+      message: count > 0
+        ? `Annuncio trasmesso in ${count} canali vocali attivi!`
+        : 'Non ci sono altri canali vocali attivi in questo momento.',
+    };
+  }
+
+  // F. Direct Message via voice
+  if (action.type === 'send_dm') {
+    const target = await findBestMember(guild, action.targetName, { db, preferVoice: false });
+    if (!target) {
+      return { ok: false, title: 'Utente non trovato', message: `Non trovo nessun utente simile a "${action.targetName}".` };
+    }
+    const sender = callerMember?.displayName || 'Qualcuno';
+    const msg = `📩 **Messaggio privato da ${sender} (clan NAPL):**\n${action.messageText}`;
+    const dmRes = await sendDirectMessage(target, msg);
+    if (!dmRes.ok) {
+      return { ok: false, title: 'DM non inviato', message: `Non sono riuscito a scrivere in privato a ${target.displayName}: ${dmRes.error}` };
+    }
+    return { ok: true, title: 'DM inviato', message: `Fatto! Ho scritto in privato a ${target.displayName}.` };
+  }
+
+  // G. Intercom bridge between channels
+  if (action.type === 'intercom_ask') {
+    let destChannel = null;
+    if (action.direction) {
+      destChannel = findRelativeVoiceChannel(guild, currentVoiceChannelId, action.direction);
+    } else {
+      destChannel = findBestVoiceChannel(guild, action.targetName);
+      if (!destChannel) {
+        const user = await findBestMember(guild, action.targetName, { db, preferVoice: true });
+        destChannel = user?.voice?.channel ?? null;
+      }
+    }
+    if (!destChannel) {
+      return { ok: false, title: 'Destinazione intercom non trovata', message: 'Non trovo il canale vocale o l\'utente richiesto.' };
+    }
+    if (destChannel.id === currentVoiceChannelId) {
+      return { ok: false, title: 'Stesso canale', message: 'Siete già nello stesso canale!' };
+    }
+    if (typeof startIntercomFn !== 'function') {
+      return { ok: false, title: 'Intercom non disponibile', message: 'Funzione intercom non inizializzata.' };
+    }
+    try {
+      await startIntercomFn({
+        guildId: guild.id,
+        sourceVoiceChannelId: currentVoiceChannelId,
+        targetVoiceChannelId: destChannel.id,
+        targetVoiceChannelName: destChannel.name,
+        senderName: callerMember?.displayName || 'Qualcuno',
+        questionText: action.questionText,
+        db,
+        config,
+      });
+      return {
+        ok: true,
+        title: `Intercom → ${destChannel.name}`,
+        message: `Sto chiedendo in ${destChannel.name}. Appena rispondono ti riporto tutto qui!`,
+      };
+    } catch (err) {
+      return { ok: false, title: 'Errore intercom', message: `Non riesco a entrare in ${destChannel.name}: ${err.message}` };
+    }
+  }
+
+  // H. Lock / Unlock voice room
+  if (action.type === 'room_lock') {
+    if (!hasMemberPermission(callerMember, PermissionFlagsBits.ManageChannels)) {
+      return { ok: false, title: 'Permesso negato', message: 'Serve il permesso Gestisci Canali per bloccare la stanza.' };
+    }
+    const ch = guild.channels.cache.get(currentVoiceChannelId);
+    if (!ch || typeof ch.setUserLimit !== 'function') {
+      return { ok: false, title: 'Errore canale', message: 'Non riesco ad accedere a questo canale vocale.' };
+    }
+    try {
+      const limit = action.locked ? Math.max(1, ch.members.size) : 0;
+      await ch.setUserLimit(limit);
+      return {
+        ok: true,
+        title: action.locked ? 'Stanza bloccata' : 'Stanza riaperta',
+        message: action.locked
+          ? `Stanza chiusa a ${limit} posti: nessun altro può entrare.`
+          : 'Stanza riaperta: limite posti rimosso.',
+      };
+    } catch (err) {
+      return { ok: false, title: 'Permesso bot mancante', message: `Impossibile modificare il limite del canale: ${err.message}` };
+    }
+  }
+
+  // I. Shared Clan Inventory
+  if (action.type === 'clan_inventory') {
+    if (action.op === 'list') {
+      const items = db.listInventory(guild.id);
+      if (items.length === 0) {
+        return { ok: true, title: 'Magazzino vuoto', message: 'Il magazzino del clan è ancora vuoto.' };
+      }
+      const summary = items.slice(0, 6).map((i) => `${i.quantity} ${i.item_name}`).join(', ');
+      return { ok: true, title: 'Magazzino Clan NAPL', message: `In magazzino abbiamo: ${summary}.` };
+    }
+    if (action.op === 'get') {
+      const item = db.getInventoryItem(guild.id, action.itemName);
+      return {
+        ok: true,
+        title: 'Scorta magazzino',
+        message: item
+          ? `Abbiamo ${item.quantity} ${item.item_name} in magazzino.`
+          : `Non ho registrato scorte di ${action.itemName}.`,
+      };
+    }
+    if (action.op === 'set') {
+      const saved = db.setInventoryItem(guild.id, action.itemName, action.itemName, action.quantity, callerMember?.id || null);
+      return { ok: true, title: 'Magazzino aggiornato', message: `Segnato: ${saved.quantity} ${saved.item_name} in base.` };
+    }
+    if (action.op === 'adjust') {
+      const saved = db.adjustInventoryItem(guild.id, action.itemName, action.itemName, action.delta, callerMember?.id || null);
+      return { ok: true, title: 'Magazzino aggiornato', message: `Ora abbiamo ${saved.quantity} ${saved.item_name} in base.` };
+    }
+  }
+
+  // J. Lenny Tree tracker
+  if (action.type === 'lenny_tracker') {
+    if (action.op === 'add') {
+      db.setLennyUnlock(guild.id, callerMember?.id || 'unknown', action.itemName, action.itemName);
+      return { ok: true, title: 'Albero di Lenny', message: `Ottimo! Ho segnato che ${callerMember?.displayName || 'tu'} hai sbloccato ${action.itemName}.` };
+    }
+    const holders = db.findLennyHolders(guild.id, action.itemName);
+    if (holders.length === 0) {
+      return { ok: true, title: 'Albero di Lenny', message: `Nessuno del clan ha ancora segnato ${action.itemName}.` };
+    }
+    const names = holders.map((h) => guild.members.cache.get(h.user_id)?.displayName || 'membro').join(', ');
+    return { ok: true, title: `Albero di Lenny — ${action.itemName}`, message: `Ce l'hanno sbloccato: ${names}.` };
+  }
+
+  // K. Member Specialty Memory
+  if (action.type === 'specialty_memory') {
+    if (action.op === 'set') {
+      const target = action.targetName === 'io'
+        ? callerMember
+        : await findBestMember(guild, action.targetName, { db, preferVoice: true });
+      if (!target) {
+        return { ok: false, title: 'Utente non trovato', message: `Non trovo nessuno simile a "${action.targetName}".` };
+      }
+      db.setMemberSpecialty(guild.id, target.id, action.specialty);
+      return { ok: true, title: 'Specialità salvata', message: `Segnato! ${target.displayName} è ${action.specialty}.` };
+    }
+    const matches = db.findMembersBySpecialty(guild.id, action.specialty);
+    if (matches.length === 0) {
+      return { ok: true, title: 'Specialità clan', message: `Non ho nessuno registrato come ${action.specialty}.` };
+    }
+    const names = matches.map((m) => guild.members.cache.get(m.user_id)?.displayName || 'membro').join(', ');
+    return { ok: true, title: `Specialità: ${action.specialty}`, message: `Ecco chi fa ${action.specialty}: ${names}.` };
+  }
+
+  // L. Raffle / Coin / Dice
+  if (action.type === 'raffle_party') {
+    if (action.op === 'coin') {
+      const res = Math.random() < 0.5 ? 'Testa' : 'Croce';
+      return { ok: true, title: 'Testa o Croce', message: `È uscito ${res}!` };
+    }
+    if (action.op === 'dice') {
+      const n = 1 + Math.floor(Math.random() * 6);
+      return { ok: true, title: 'Dado', message: `È uscito ${n}!` };
+    }
+    const ch = guild.channels.cache.get(currentVoiceChannelId);
+    const humans = [...(ch?.members?.values?.() ?? [])].filter((m) => !m.user?.bot);
+    if (humans.length === 0) {
+      return { ok: false, title: 'Nessun giocatore', message: 'Non ci sono giocatori nel canale.' };
+    }
+    const shuffled = [...humans].sort(() => Math.random() - 0.5);
+    const picked = shuffled.slice(0, Math.min(action.count, humans.length));
+    return {
+      ok: true,
+      title: 'Sorteggio Clan',
+      message: `Scelti: ${picked.map((m) => m.displayName).join(', ')}!`,
+    };
+  }
+
+  // M. Quiz ROB RUN
+  if (action.type === 'quiz_start') {
+    const question = pickQuizQuestion();
+    return {
+      ok: true,
+      title: 'Quiz ROB RUN',
+      message: `Domanda quiz: ${question.q}`,
+      startQuiz: question,
+    };
+  }
+  if (action.type === 'quiz_leaderboard') {
+    const board = db.getQuizLeaderboard(guild.id, 5);
+    if (board.length === 0) {
+      return { ok: true, title: 'Classifica Quiz', message: 'Nessuno ha ancora punti nel quiz!' };
+    }
+    const text = board.map((r, i) => `${i + 1}° ${guild.members.cache.get(r.user_id)?.displayName || 'Membro'} con ${r.score} punti`).join(', ');
+    return { ok: true, title: 'Classifica Quiz ROB RUN', message: text };
+  }
+
+  // N. Chat Recap
+  if (action.type === 'chat_recap') {
+    const { summary } = await summarizeRecentGuildActivity({
+      guild,
+      textChannel,
+      db,
+      config,
+      replyInNeapolitan,
+    });
+    return { ok: true, title: 'Cosa ti sei perso', message: summary };
+  }
+
+  // O. Personal Reminder / Timer
+  if (action.type === 'reminder_set') {
+    db.createReminder({
+      guildId: guild.id,
+      userId: callerMember?.id || 'unknown',
+      channelId: textChannel?.id || null,
+      voiceChannelId: currentVoiceChannelId,
+      text: action.text,
+      remindAt: action.remindAt,
+    });
+    return {
+      ok: true,
+      title: 'Promemoria salvato',
+      message: `Perfetto! Ti ricordo tra ${action.label}: ${action.text}.`,
+    };
+  }
+
+  // P. Mass Move / Squad Rally
+  if (action.type === 'mass_move') {
+    if (!hasMemberPermission(callerMember, PermissionFlagsBits.MoveMembers)) {
+      return { ok: false, title: 'Permesso negato', message: 'Non hai il permesso Sposta Membri.' };
+    }
+    if (!hasMemberPermission(me, PermissionFlagsBits.MoveMembers)) {
+      return { ok: false, title: 'Permesso bot mancante', message: 'Mi manca il permesso Sposta Membri.' };
+    }
+    const destChannel = action.toHere
+      ? guild.channels.cache.get(currentVoiceChannelId)
+      : findBestVoiceChannel(guild, action.channelName);
+    if (!destChannel) {
+      return { ok: false, title: 'Canale non trovato', message: `Non trovo il canale "${action.channelName}".` };
+    }
+    const roleFilter = action.roleName ? findBestRole(guild, action.roleName) : null;
+    const candidates = [...guild.members.cache.values()].filter((m) => {
+      if (m.user?.bot || !m.voice?.channelId || m.voice.channelId === destChannel.id) return false;
+      if (roleFilter && !m.roles?.cache?.has(roleFilter.id)) return false;
+      return true;
+    });
+    let moved = 0;
+    for (const m of candidates) {
+      try {
+        await m.voice.setChannel(destChannel);
+        moved += 1;
+      } catch {
+        // ignore individual failures
+      }
+    }
+    return {
+      ok: true,
+      title: 'Raduno squadra',
+      message: `Fatto! Ho spostato ${moved} giocatori in ${destChannel.name}.`,
+    };
+  }
 
   // Move actions
   if (action.type === 'move_relative' || action.type === 'move_to_user' || action.type === 'move_to_channel') {

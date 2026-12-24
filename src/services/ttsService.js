@@ -120,8 +120,16 @@ function releaseEdgeClient(resolvedVoice, entry) {
   pool.push(entry);
 }
 
+export function resolveEdgeVoice(voiceName) {
+  if (ITALIAN_VOICES[voiceName]?.id) return ITALIAN_VOICES[voiceName].id;
+  if (/^[a-z]{2}-[A-Z]{2}-[A-Za-z0-9]+Neural$/.test(String(voiceName ?? ''))) {
+    return String(voiceName);
+  }
+  return DEFAULT_TTS_VOICE;
+}
+
 export function warmUpTts(voiceName = DEFAULT_TTS_VOICE) {
-  const resolvedVoice = ITALIAN_VOICES[voiceName]?.id || DEFAULT_TTS_VOICE;
+  const resolvedVoice = resolveEdgeVoice(voiceName);
   const pool = getVoicePool(resolvedVoice);
   if (pool.some((e) => Date.now() - e.createdAt < EDGE_POOL_IDLE_TTL_MS)) return;
   void createWarmEdgeClient(resolvedVoice)
@@ -177,7 +185,7 @@ export async function synthesizeEdgeMp3Buffer(text, voiceName = DEFAULT_TTS_VOIC
   const clean = cleanSpeechText(text, 560);
   if (!clean) throw new Error('Testo vuoto per TTS neurale.');
 
-  const resolvedVoice = ITALIAN_VOICES[voiceName]?.id || DEFAULT_TTS_VOICE;
+  const resolvedVoice = resolveEdgeVoice(voiceName);
   const resolvedRate = /^[+-]\d{1,2}%$/.test(String(rate ?? '')) ? String(rate) : '+0%';
   const cacheKey = `${resolvedVoice}:${resolvedRate}:${clean}`;
   const cached = ttsMp3Cache.get(cacheKey);
@@ -304,7 +312,7 @@ export async function synthesizeEdgeStreamingResource(text, voiceName = DEFAULT_
   const clean = cleanSpeechText(text, 560);
   if (!clean) throw new Error('Testo vuoto per TTS neurale.');
 
-  const resolvedVoice = ITALIAN_VOICES[voiceName]?.id || DEFAULT_TTS_VOICE;
+  const resolvedVoice = resolveEdgeVoice(voiceName);
   const resolvedRate = /^[+-]\d{1,2}%$/.test(String(rate ?? '')) ? String(rate) : '+0%';
   const cacheKey = `${resolvedVoice}:${resolvedRate}:${clean}`;
   const cached = ttsMp3Cache.get(cacheKey);
