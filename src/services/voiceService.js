@@ -6,6 +6,7 @@ import {
   joinVoiceChannel,
   VoiceConnectionStatus,
 } from '@discordjs/voice';
+import { ChannelType } from 'discord.js';
 import OpusScript from 'opusscript';
 import { getStyle } from '../data/robrunData.js';
 import { clearChannelSession, recordChannelTurn } from './channelSessionStore.js';
@@ -23,7 +24,7 @@ import {
   warmUpLocalStt,
 } from './sttService.js';
 import { DEFAULT_TTS_VOICE, synthesizeVoiceResource } from './ttsService.js';
-import { executeVoiceAction, looksLikeVoiceAction, parseVoiceAction } from './voiceActions.js';
+import { executeVoiceAction, getVoiceActionRetryHint, looksLikeVoiceAction, parseVoiceAction } from './voiceActions.js';
 import { pickJoinGreeting } from './voiceGreetings.js';
 import { getPrimaryGuild, getWorkersForGuild } from './voicePool.js';
 import { extractWakewordCommand, isAffirmativeReply, isNegativeReply, isStopCommand } from './wakeword.js';
@@ -167,6 +168,84 @@ export function stopSpeakingInChannel(voiceChannelId) {
   return true;
 }
 
+function buildSessionSttHints(session) {
+  const memberNames = [];
+  const channelNames = [];
+  const currentCh = session.guild?.channels?.cache?.get(session.voiceChannelId);
+  if (currentCh?.members) {
+    for (const m of currentCh.members.values()) {
+      if (!m.user?.bot && m.displayName) memberNames.push(m.displayName);
+    }
+  }
+  if (session.guild?.members?.cache) {
+    for (const m of session.guild.members.cache.values()) {
+      if (memberNames.length >= 8) break;
+      if (!m.user?.bot && m.voice?.channelId && m.voice.channelId !== session.voiceChannelId && m.displayName) {
+        memberNames.push(m.displayName);
+      }
+    }
+  }
+  if (session.guild?.channels?.cache) {
+    for (const ch of session.guild.channels.cache.values()) {
+      if (channelNames.length >= 5) break;
+      if (ch.type === ChannelType.GuildVoice && ch.name) channelNames.push(ch.name);
+    }
+  }
+  return { memberNames, channelNames };
+}
+
+function buildIntentContext(guild, session, callerMember) {
+  const voiceMembers = [];
+  const seenMembers = new Set();
+  const pushMember = (name) => {
+    if (!name || seenMembers.has(name) || voiceMembers.length >= 15) return;
+    seenMembers.add(name);
+    voiceMembers.push(name);
+  };
+
+  const currentCh = guild?.channels?.cache?.get(session.voiceChannelId);
+  if (currentCh?.members) {
+    for (const m of currentCh.members.values()) {
+      if (!m.user?.bot) pushMember(m.displayName);
+    }
+  }
+  if (guild?.members?.cache) {
+    for (const m of guild.members.cache.values()) {
+      if (!m.user?.bot && m.voice?.channelId) pushMember(m.displayName);
+    }
+  }
+
+  const voiceChannels = [];
+  const textChannels = [];
+  if (guild?.channels?.cache) {
+    for (const ch of guild.channels.cache.values()) {
+      if (ch.type === ChannelType.GuildVoice && voiceChannels.length < 12) {
+        voiceChannels.push(ch.name);
+      } else if (ch.type === ChannelType.GuildText && textChannels.length < 10) {
+        textChannels.push(ch.name);
+      }
+    }
+  }
+
+  const roles = [];
+  if (guild?.roles?.cache) {
+    for (const r of guild.roles.cache.values()) {
+      if (roles.length >= 15) break;
+      if (r.id === guild.id || r.managed) continue;
+      roles.push(r.name);
+    }
+  }
+
+  return {
+    currentChannelName: session.voiceChannelName,
+    callerName: callerMember?.displayName || null,
+    voiceMembers,
+    voiceChannels,
+    textChannels,
+    roles,
+  };
+}
+
 async function processUserAudio(session, userId, pcmBuffer) {
   if (session.destroyed) return;
   const durSec = (pcmBuffer.length / (48000 * 4)).toFixed(2);
@@ -198,7 +277,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
   let transcript = '';
   const sttStart = Date.now();
   try {
-    transcript = await transcribePcmAudio(pcmBuffer, session.config);
+    transcript = await transcribePcmAudio(pcmBuffer, session.config, buildSessionSttHints(session));
     console.log(`[voice:${session.voiceChannelName}] 📝 STT (${provider}, ${Date.now() - sttStart}ms): "${transcript}"`);
   } catch (err) {
     console.warn(`[voice:${session.voiceChannelName}] ⚠️ Errore STT (${provider}):`, err.message);
@@ -505,9 +584,12 @@ async function processUserAudio(session, userId, pcmBuffer) {
 
   // Check Discord voice actions first (deterministic fast-path + natural-language LLM router fallback!)
   if (!skipVoiceActions) {
+    const actionGuild = getPrimaryGuild(session.guildId) ?? session.guild;
     let voiceAction = parseVoiceAction(query);
     if (!voiceAction) {
-      voiceAction = await routeNaturalVoiceIntent(query, { config: session.config });
+      const callerForContext = actionGuild?.members?.cache?.get(userId) ?? null;
+      const intentContext = buildIntentContext(actionGuild, session, callerForContext);
+      voiceAction = await routeNaturalVoiceIntent(query, { config: session.config, context: intentContext });
       if (voiceAction) {
         console.log(`[voice:${session.voiceChannelName}] 🧠 Intent naturale riconosciuto: ${voiceAction.type}`, voiceAction);
       }
@@ -517,7 +599,6 @@ async function processUserAudio(session, userId, pcmBuffer) {
       console.log(`[voice:${session.voiceChannelName}] 🛠️ Azione vocale: ${voiceAction.type}`, voiceAction);
       try {
         // Always execute Discord actions (move/roles) via the primary bot so only Napoletano base needs extra permissions
-        const actionGuild = getPrimaryGuild(session.guildId) ?? session.guild;
         const callerMember =
           actionGuild.members.cache.get(userId) ??
           await actionGuild.members.fetch(userId);
@@ -593,7 +674,14 @@ async function processUserAudio(session, userId, pcmBuffer) {
     if (looksLikeVoiceAction(query)) {
       session.pendingFollowUp.delete(userId);
       console.log(`[voice:${session.voiceChannelName}] ⚠️ Comando vocale non riconosciuto completamente (bloccata ricerca web): "${query}"`);
-      enqueueSpeech(session, 'Non ho capito bene il comando. Ripetimi il nome e il canale più chiaro.');
+      const retryHint = getVoiceActionRetryHint(query);
+      const retryEpoch = session.speechEpoch;
+      session.followUpUntil.set(userId, now + SPEAKING_FOLLOW_UP_GRACE_MS);
+      enqueueSpeech(session, retryHint, null, () => {
+        if (!session.destroyed && session.speechEpoch === retryEpoch) {
+          session.followUpUntil.set(userId, Date.now() + 15_000);
+        }
+      });
       return;
     }
 
@@ -696,7 +784,7 @@ function attachReceiverListener(session) {
     const opusStream = connection.receiver.subscribe(userId, {
       end: {
         behavior: EndBehaviorType.AfterSilence,
-        duration: 380,
+        duration: 550,
       },
     });
 

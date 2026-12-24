@@ -5,13 +5,13 @@ import { calculateJailTime, calculateRaid, formatDuration } from '../src/service
 import { getBusinessSitDownStatus, getNextDistrictSitDown, getNextWipe } from '../src/services/scheduleService.js';
 import { stripSteamMarkup } from '../src/services/steamService.js';
 import { extractWakewordCommand, isAffirmativeReply, isNegativeReply, isStopCommand } from '../src/services/wakeword.js';
-import { computePcmRms, getActiveSttProvider, isNoiseTranscript, MIN_SPEECH_RMS, pcm48kStereoToFloat32_16kMono, pcm48kStereoToWav16kMono } from '../src/services/sttService.js';
+import { buildWhisperPrompt, computePcmRms, getActiveSttProvider, isNoiseTranscript, MIN_SPEECH_RMS, pcm48kStereoToFloat32_16kMono, pcm48kStereoToWav16kMono } from '../src/services/sttService.js';
 import { DEFAULT_TTS_VOICE, ITALIAN_VOICES, splitTtsChunks } from '../src/services/ttsService.js';
 import { clearChannelSession, getChannelContext, recordChannelTurn } from '../src/services/channelSessionStore.js';
 import { countHumanMembers, shouldAutoJoinChannel } from '../src/services/voiceAutoManager.js';
 import { FIRST_TIME_GREETINGS, pickJoinGreeting, RECENT_GREET_COOLDOWN_MS, RETURNING_GREETINGS } from '../src/services/voiceGreetings.js';
-import { findBestVoiceChannel, findRelativeVoiceChannel, scoreFuzzyMatch } from '../src/services/discordFuzzy.js';
-import { parseVoiceAction, looksLikeVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
+import { findBestMember, findBestVoiceChannel, findRelativeVoiceChannel, scoreFuzzyMatch } from '../src/services/discordFuzzy.js';
+import { getVoiceActionRetryHint, normalizeVoiceCommand, parseVoiceAction, looksLikeVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
 import { parseWorkerTokens } from '../src/config.js';
 import { ChannelType } from 'discord.js';
 import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, extractTrailingQuestion, formatStepsForSpeech, isAllowedLanguageUrl, stripHtml, verifyKefirRobRunSource } from '../src/services/researchService.js';
@@ -1116,6 +1116,127 @@ test('gameIdService: extracts exact 8-digit invite IDs, formats for speech, pers
     validateRoutedAction({ type: 'read_game_id', targetName: 'Marco', channelName: null }),
     { type: 'read_game_id', targetName: 'Marco', channelName: null },
   );
+});
+
+test('command understanding upgrade: polite normalization, natural actions, self-healing router, fuzzy tags, whisper prompt', async () => {
+  // 1. Natural Italian & politeness preprocessor
+  assert.equal(normalizeVoiceCommand('per favore puoi spostare Marco nella stanza di sotto?'), 'sposta Marco nella stanza di sotto');
+  assert.equal(normalizeVoiceCommand('ehi bro mi leggi l\'ultimo id grazie'), 'leggimi l\'ultimo id');
+  assert.equal(normalizeVoiceCommand('mi sposti di sotto'), 'spostami di sotto');
+  assert.equal(normalizeVoiceCommand('mi detti l\'ultimo id'), 'dettami l\'ultimo id');
+  assert.equal(normalizeVoiceCommand('ci sposti tutti qui'), 'sposta tutti qui');
+  assert.equal(normalizeVoiceCommand('sposta il nostro invocale 3'), 'sposta il nostro in vocale 3');
+  assert.equal(normalizeVoiceCommand('metti a Marco il ruolo Raider'), 'metti a Marco il ruolo Raider');
+
+  // 2. Expanded deterministic voice action parsing
+  assert.deepEqual(parseVoiceAction('per favore dettami l\'ultimo codice per invitare'), {
+    type: 'read_game_id',
+    targetName: null,
+    channelName: null,
+  });
+  assert.deepEqual(parseVoiceAction('puoi gentilmente spostare marco nella stanza di sotto?'), {
+    type: 'move_relative',
+    targetName: 'marco',
+    direction: 'below',
+  });
+  assert.deepEqual(parseVoiceAction('mi porti da firestrike?'), {
+    type: 'move_to_user',
+    targetName: '__self__',
+    anchorName: 'firestrike',
+  });
+  assert.deepEqual(parseVoiceAction('porta marco qui'), {
+    type: 'move_to_user',
+    targetName: 'marco',
+    anchorName: '__self__',
+  });
+  assert.deepEqual(parseVoiceAction('ehi metti il ruolo cecchino a marco'), {
+    type: 'role_add',
+    roleName: 'cecchino',
+    targetName: 'marco',
+  });
+  assert.deepEqual(parseVoiceAction('senti chiudi un attimo questa stanza che non deve entrare nessuno'), {
+    type: 'room_lock',
+    locked: true,
+  });
+  assert.deepEqual(parseVoiceAction('rallenta'), {
+    type: 'voice_settings',
+    rate: '-12%',
+  });
+  const rem = parseVoiceAction('mi ricordi tra cinque minuti di guardare i fusibili?');
+  assert.equal(rem?.type, 'reminder_set');
+  assert.equal(rem?.text, 'guardare i fusibili');
+  assert.deepEqual(parseVoiceAction('spostami al canale 3'), {
+    type: 'move_to_channel',
+    targetName: '__self__',
+    channelName: '3',
+  });
+
+  // 3. Retry hints
+  assert.match(getVoiceActionRetryHint('dai ruolo boh'), /ruolo/i);
+  assert.match(getVoiceActionRetryHint('sposta boh'), /canale/i);
+  assert.match(getVoiceActionRetryHint('scrivi boh'), /messaggio/i);
+
+  // 4. Intent router validation & semantic self-healing
+  assert.equal(hasPotentialActionSignal('dove posso trovare i decoder?'), false);
+  assert.equal(hasPotentialActionSignal('rallenta un attimo'), true);
+  assert.equal(hasPotentialActionSignal('per favore dettami il codice'), true);
+  assert.deepEqual(
+    validateRoutedAction({ type: 'move_to_channel', targetName: 'me', channelName: 'stanza di sotto' }),
+    { type: 'move_relative', targetName: '__self__', direction: 'below' },
+  );
+  assert.deepEqual(
+    validateRoutedAction({ type: 'move_to_channel', targetName: 'Marco', channelName: 'qui' }),
+    { type: 'move_to_user', targetName: 'Marco', anchorName: '__self__' },
+  );
+  assert.deepEqual(
+    validateRoutedAction({ type: 'voice_settings', voiceId: 'femminile', rate: 'lento' }),
+    { type: 'voice_settings', voiceId: 'it-IT-ElsaNeural', rate: '-12%' },
+  );
+  const validatedRem = validateRoutedAction({ type: 'reminder_set', delaySeconds: 300, text: 'controlla fusibili' });
+  assert.equal(validatedRem?.type, 'reminder_set');
+  assert.equal(validatedRem?.label, '5 minuti');
+  assert.equal(validatedRem?.delaySeconds, 300);
+  assert.deepEqual(
+    validateRoutedAction({ type: 'raffle_party', op: 'pick', count: 3 }),
+    { type: 'raffle_party', op: 'pick', count: 3 },
+  );
+  assert.deepEqual(
+    validateRoutedAction({ type: 'specialty_memory', op: 'set', targetName: 'Ciro', specialty: 'cecchino' }),
+    { type: 'specialty_memory', op: 'set', targetName: 'Ciro', specialty: 'cecchino' },
+  );
+
+  // 5. Fuzzy gamer tags, numeric voice channels & preferredChannelId tiebreaker
+  assert.ok(scoreFuzzyMatch('juki', 'Juky') >= 88);
+  assert.ok(scoreFuzzyMatch('giuchi', 'Juky') >= 75);
+  const guildMock = {
+    channels: {
+      cache: new Map([
+        ['cat1', { id: 'cat1', type: ChannelType.GuildCategory, rawPosition: 0 }],
+        ['v1', { id: 'v1', name: '📣・Vocale #1', type: ChannelType.GuildVoice, parentId: 'cat1', rawPosition: 0 }],
+        ['v3', { id: 'v3', name: '📣・Vocale #3', type: ChannelType.GuildVoice, parentId: 'cat1', rawPosition: 2 }],
+      ]),
+    },
+    members: {
+      cache: new Map([
+        ['u1', { id: 'u1', displayName: 'Marco', user: { bot: false, username: 'marco_a' }, voice: { channelId: 'v1' } }],
+        ['u2', { id: 'u2', displayName: 'Marco', user: { bot: false, username: 'marco_b' }, voice: { channelId: 'v3' } }],
+      ]),
+    },
+  };
+  assert.equal(findBestVoiceChannel(guildMock, 'vocale numero 3')?.id, 'v3');
+  assert.equal(findBestVoiceChannel(guildMock, 'la 3')?.id, 'v3');
+  const preferred = await findBestMember(guildMock, 'Marco', { preferVoice: true, preferredChannelId: 'v3' });
+  assert.equal(preferred?.id, 'u2');
+
+  // 6. Dynamic Whisper prompt sanitization & length cap
+  const prompt = buildWhisperPrompt({
+    memberNames: ['🔥 Juky', 'nost090909', 'firestrikegames', 'Juky', 'A'],
+    channelNames: ['📣・Vocale #1', '📣・Vocale #2', '📣・Vocale #3'],
+  });
+  assert.ok(prompt.includes('Juky'));
+  assert.ok(prompt.includes('Vocale #3'));
+  assert.ok(!prompt.includes('🔥'));
+  assert.ok(prompt.length <= 420);
 });
 
 test('commands: all 15 slash commands are valid and satisfy Discord limits', () => {

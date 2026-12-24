@@ -10,6 +10,9 @@ const WHISPER_HALLUCINATIONS = [
   'iscriviti al canale',
   'amara.org',
   'traduzione a cura',
+  'al prossimo video',
+  'mettete mi piace',
+  'sottotitoli',
   '[musica]',
   '(musica)',
   'musica',
@@ -220,15 +223,60 @@ async function transcribeWithLocalWhisper(pcmBuffer, config = {}) {
   return task;
 }
 
-const WHISPER_PROMPT = "Napoletano, uagliò, comm stai, tutt'appost, addò, quant, comm se fa, ce vonn, nun, fratm, abbasc, Rob Run, Looty Bay, Highlands, Sit-Down, Decoder, Fusibili, NAPL, Grand Hotel, Art Gallery, Lenny.";
+const BASE_WHISPER_PROMPT = 'Napoletano, sposta, vocale, canale, stanza, ruolo, dettami, ultimo ID, codice invito, sotto, sopra, chiudi, apri, stealth, briefing, debrief, arbitro, magazzino, ricordami, Rob Run, Looty Bay, Highlands, Sit-Down, Decoder, Fusibili, Lenny.';
 
-async function transcribeWithOpenAiCompat(url, apiKey, model, wavBuffer) {
+function sanitizeHintItem(raw) {
+  return String(raw ?? '')
+    .replace(/[\p{Emoji_Presentation}\p{Extended_Pictographic}]/gu, '')
+    .replace(/[^\p{L}\p{N}\s#._-]/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 24);
+}
+
+/**
+ * Builds a compact Whisper prompt enriched with active voice member and channel
+ * names so STT transcribes gamer tags and channel labels accurately.
+ */
+export function buildWhisperPrompt(hints = {}) {
+  const extras = [];
+  const seen = new Set();
+
+  const addList = (items, limit) => {
+    if (!Array.isArray(items)) return;
+    let added = 0;
+    for (const raw of items) {
+      if (added >= limit) break;
+      const cleaned = sanitizeHintItem(raw);
+      if (cleaned.length < 2) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      extras.push(cleaned);
+      added += 1;
+    }
+  };
+
+  addList(hints?.memberNames, 8);
+  addList(hints?.channelNames, 4);
+
+  if (extras.length === 0) return BASE_WHISPER_PROMPT;
+  let prompt = BASE_WHISPER_PROMPT;
+  for (const item of extras) {
+    const candidate = `${prompt}, ${item}`;
+    if (candidate.length > 420) break;
+    prompt = candidate;
+  }
+  return prompt;
+}
+
+async function transcribeWithOpenAiCompat(url, apiKey, model, wavBuffer, prompt = BASE_WHISPER_PROMPT) {
   const form = new FormData();
   form.append('file', new Blob([wavBuffer], { type: 'audio/wav' }), 'audio.wav');
   form.append('model', model);
   form.append('language', 'it');
   form.append('temperature', '0');
-  form.append('prompt', WHISPER_PROMPT);
+  form.append('prompt', prompt);
 
   const res = await fetch(url, {
     method: 'POST',
@@ -244,14 +292,14 @@ async function transcribeWithOpenAiCompat(url, apiKey, model, wavBuffer) {
   return String(data?.text ?? '').trim();
 }
 
-async function transcribeWithGemini(apiKey, wavBuffer) {
+async function transcribeWithGemini(apiKey, wavBuffer, prompt = BASE_WHISPER_PROMPT) {
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
   const body = {
     contents: [
       {
         parts: [
           {
-            text: `Trascrivi fedelmente in italiano o dialetto napoletano solo le parole pronunciate nell'audio (contesto: videogioco Rob Run; termini possibili: ${WHISPER_PROMPT}). Restituisci solo il testo trascritto, senza commenti. Se è silenzio o rumore, restituisci stringa vuota.`,
+            text: `Trascrivi fedelmente in italiano o dialetto napoletano solo le parole pronunciate nell'audio (contesto: videogioco Rob Run; termini possibili: ${prompt}). Restituisci solo il testo trascritto, senza commenti. Se è silenzio o rumore, restituisci stringa vuota.`,
           },
           {
             inline_data: {
@@ -296,18 +344,20 @@ async function transcribeWithCustom(apiUrl, wavBuffer) {
   return String(data?.text ?? data?.transcript ?? '').trim();
 }
 
-export async function transcribeAudioWav(wavBuffer, config = {}) {
+export async function transcribeAudioWav(wavBuffer, config = {}, sttHints = {}) {
   const provider = getActiveSttProvider(config);
   if (!provider || provider === 'local') {
     throw new Error('transcribeAudioWav supporta solo provider cloud/custom; usa transcribePcmAudio per Whisper locale.');
   }
 
+  const prompt = buildWhisperPrompt(sttHints);
   if (provider === 'groq') {
     return transcribeWithOpenAiCompat(
       'https://api.groq.com/openai/v1/audio/transcriptions',
       config.groqApiKey,
       'whisper-large-v3-turbo',
       wavBuffer,
+      prompt,
     );
   }
   if (provider === 'openai') {
@@ -316,15 +366,16 @@ export async function transcribeAudioWav(wavBuffer, config = {}) {
       config.openaiApiKey,
       'whisper-1',
       wavBuffer,
+      prompt,
     );
   }
   if (provider === 'gemini') {
-    return transcribeWithGemini(config.geminiApiKey, wavBuffer);
+    return transcribeWithGemini(config.geminiApiKey, wavBuffer, prompt);
   }
   return transcribeWithCustom(config.sttApiUrl, wavBuffer);
 }
 
-export async function transcribePcmAudio(pcmBuffer, config = {}) {
+export async function transcribePcmAudio(pcmBuffer, config = {}, sttHints = {}) {
   const provider = getActiveSttProvider(config);
   if (!provider) {
     throw new Error(`Provider STT richiesto ("${config.sttProvider}") non configurato.`);
@@ -334,7 +385,7 @@ export async function transcribePcmAudio(pcmBuffer, config = {}) {
   }
   const wav = pcm48kStereoToWav16kMono(pcmBuffer, { trimSilence: true });
   try {
-    return await transcribeAudioWav(wav, config);
+    return await transcribeAudioWav(wav, config, sttHints);
   } catch (err) {
     if ((config.sttProvider || 'auto').toLowerCase() === 'auto') {
       console.warn(`[stt] ${provider} fallito (${err.message}), passo automaticamente a Whisper locale.`);

@@ -74,9 +74,87 @@ export function transformMessageForRecipient(rawMsg) {
   return msg.replace(/\s+/g, ' ').trim();
 }
 
-function fixGluedVoiceWords(text) {
-  return normalizeItalianNumbers(normalizeNeapolitanToItalian(String(text ?? '')))
-    .replace(/\binvocale\b/gi, 'in vocale')
+const POLITE_OPENER_REGEX = /^(?:(?:ehi|hey|ei|oh|o|bro|fra|frate|uaglio|uagliu|guaglio|scusa|senti(?:\s+un\s+po)?|aspetta|allora|per\s+favore|per\s+cortesia|per\s+piacere|gentilmente|fammi\s+un\s+favore|fai\s+una\s+cosa|un\s+attimo)[,:\s]+)+/i;
+const POLITE_SUFFIX_REGEX = /\s+(?:per\s+favore|per\s+cortesia|per\s+piacere|gentilmente|grazie)$/i;
+
+const SELF_MOVE_DEST_PREFIX_REGEX = /^(?:nel|nella|in|su|sul|sulla|al|alla|da|con|dove|qui|qua|di\s+sotto|di\s+sopra|sotto|sopra|gi[uù]|su|prossimo|successivo|precedente)\b/i;
+
+const POLITE_INFINITIVE_MAP = {
+  leggermi: 'leggimi',
+  leggere: 'leggi',
+  dettarmi: 'dettami',
+  dettare: 'detta',
+  dirmi: 'dimmi',
+  dire: 'dici',
+  scrivere: 'scrivi',
+  inviare: 'invia',
+  darmi: 'dammi',
+  dare: 'dai',
+  assegnare: 'assegna',
+  togliere: 'togli',
+  rimuovere: 'rimuovi',
+  levare: 'leva',
+  chiudere: 'chiudi',
+  bloccare: 'blocca',
+  aprire: 'apri',
+  riaprire: 'riapri',
+  sbloccare: 'sblocca',
+  tradurre: 'traduci',
+  ricordarmi: 'ricordami',
+  ricordare: 'ricordami',
+  avvisarmi: 'avvisami',
+  avvisare: 'avvisa',
+  chiedere: 'chiedi',
+  radunare: 'raduna',
+  riunire: 'riunisci',
+  riassumere: 'riassumi',
+  sorteggiare: 'sorteggia',
+  scegliere: 'scegli',
+  estrarre: 'estrai',
+  tirare: 'tira',
+  lanciare: 'lancia',
+  mostrare: 'mostra',
+  imitare: 'imita',
+  segnare: 'segna',
+  salvare: 'salva',
+  cambiare: 'cambia',
+  usare: 'usa',
+  registrare: 'registra',
+  fermare: 'ferma',
+};
+
+const MOVE_INF_TO_IMP = {
+  spostarmi: { self: 'spostami', other: 'spostami' },
+  spostare: { self: 'spostami', other: 'sposta' },
+  portarmi: { self: 'portami', other: 'portami' },
+  portare: { self: 'portami', other: 'porta' },
+  mettermi: { self: 'mettimi', other: 'mettimi' },
+  mettere: { self: 'mettimi', other: 'metti' },
+  mandarmi: { self: 'mandami', other: 'mandami' },
+  mandare: { self: 'mandami', other: 'manda' },
+};
+
+const MOVE_CLITIC_TO_IMP = {
+  sposti: { self: 'spostami', other: 'sposta' },
+  porti: { self: 'portami', other: 'porta' },
+  metti: { self: 'mettimi', other: 'metti' },
+  mandi: { self: 'mandami', other: 'manda' },
+};
+
+/**
+ * Normalizes natural spoken Italian / Neapolitan / STT-glued voice commands
+ * into clean imperative forms before deterministic regex matching and LLM routing.
+ */
+export function normalizeVoiceCommand(rawQuery) {
+  let text = normalizeItalianNumbers(normalizeNeapolitanToItalian(String(rawQuery ?? '')))
+    .replace(/[.!?]+$/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return '';
+
+  // Fix glued / ASR-split Italian voice words
+  text = text
+    .replace(/\binvocale\b|\binvo\s+cale\b/gi, 'in vocale')
     .replace(/\bnelcanale\b/gi, 'nel canale')
     .replace(/\bnellavocale\b/gi, 'nella vocale')
     .replace(/\bnellastanza\b/gi, 'nella stanza')
@@ -85,10 +163,100 @@ function fixGluedVoiceWords(text) {
     .replace(/\bnelvocale\b/gi, 'nel vocale')
     .replace(/\bquisotto\b/gi, 'qui sotto')
     .replace(/\bquisopra\b/gi, 'qui sopra')
+    .replace(/\bdisotto\b/gi, 'di sotto')
+    .replace(/\bdisopra\b/gi, 'di sopra')
     .replace(/\bsottocanale\b/gi, 'sotto canale')
-    .replace(/^(sposta|porta|metti|manda)\s+a\s+/i, '$1 ')
-    .replace(/\s+/g, ' ')
-    .trim();
+    .replace(/\bcanalesotto\b/gi, 'canale sotto')
+    .replace(/\bcanalesopra\b/gi, 'canale sopra');
+
+  // Strip leading politeness / discourse openers iteratively
+  for (let i = 0; i < 3; i++) {
+    const next = text.replace(POLITE_OPENER_REGEX, '').trim();
+    if (next === text) break;
+    text = next;
+  }
+
+  // Strip trailing safe politeness suffixes
+  for (let i = 0; i < 2; i++) {
+    const next = text.replace(POLITE_SUFFIX_REGEX, '').trim();
+    if (next === text) break;
+    text = next;
+  }
+
+  // Normalize polite multi-word modal idioms
+  text = text
+    .replace(/^(?:mi\s+)?(?:puoi|potresti|riesci\s+a|riusciresti\s+a)\s+(?:gentilmente\s+|un\s+attimo\s+)?andare\s+a\s+dire\b/i, 'dici')
+    .replace(/^(?:mi\s+)?(?:puoi|potresti|riesci\s+a|riusciresti\s+a)\s+(?:gentilmente\s+|un\s+attimo\s+)?far(?:e)?\s+vedere\b/i, 'mostra');
+
+  // Normalize polite modal + infinitive constructions
+  const modalMatch = text.match(/^(?:(mi|ci)\s+)?(?:puoi|potresti|riesci\s+a|riusciresti\s+a|vuoi|vorresti|prova\s+a)\s+(?:gentilmente\s+|un\s+attimo\s+)?([a-zàèéìòù]+)(.*)$/i);
+  if (modalMatch) {
+    const clitic = (modalMatch[1] || '').toLowerCase();
+    const verb = modalMatch[2].toLowerCase();
+    const restRaw = (modalMatch[3] || '').trim();
+    if (Object.hasOwn(MOVE_INF_TO_IMP, verb)) {
+      const mapping = MOVE_INF_TO_IMP[verb];
+      if (clitic === 'ci') {
+        text = `sposta tutti ${restRaw}`.trim();
+      } else if (clitic === 'mi' && (!restRaw || SELF_MOVE_DEST_PREFIX_REGEX.test(restRaw))) {
+        text = `${mapping.self} ${restRaw}`.trim();
+      } else if (verb.endsWith('mi')) {
+        text = `${mapping.self} ${restRaw}`.trim();
+      } else {
+        text = `${mapping.other} ${restRaw}`.trim();
+      }
+    } else if (Object.hasOwn(POLITE_INFINITIVE_MAP, verb)) {
+      const imp = POLITE_INFINITIVE_MAP[verb];
+      if (clitic === 'mi' && imp === 'leggi') {
+        text = `leggimi ${restRaw}`.trim();
+      } else if (clitic === 'mi' && imp === 'detta') {
+        text = `dettami ${restRaw}`.trim();
+      } else if (clitic === 'mi' && imp === 'dai') {
+        text = `dammi ${restRaw}`.trim();
+      } else if (clitic === 'mi' && imp === 'dici') {
+        text = `dimmi ${restRaw}`.trim();
+      } else {
+        text = `${imp} ${restRaw}`.trim();
+      }
+    }
+  }
+
+  // Normalize spoken Italian clitic forms at start
+  const miMoveMatch = text.match(/^mi\s+(sposti|porti|metti|mandi)\s+(.+)$/i);
+  if (miMoveMatch) {
+    const verb = miMoveMatch[1].toLowerCase();
+    const rest = miMoveMatch[2].trim();
+    const mapping = MOVE_CLITIC_TO_IMP[verb];
+    if (mapping) {
+      text = SELF_MOVE_DEST_PREFIX_REGEX.test(rest)
+        ? `${mapping.self} ${rest}`
+        : `${mapping.other} ${rest}`;
+    }
+  } else {
+    text = text
+      .replace(/^mi\s+leggi\b/i, 'leggimi')
+      .replace(/^mi\s+detti\b/i, 'dettami')
+      .replace(/^mi\s+dai\b/i, 'dammi')
+      .replace(/^mi\s+dici\b/i, 'dimmi')
+      .replace(/^mi\s+ripeti\b/i, 'ripetimi')
+      .replace(/^mi\s+ricordi\b/i, 'ricordami')
+      .replace(/^mi\s+avvisi\b/i, 'avvisami')
+      .replace(/^mi\s+traduci\b/i, 'traduci')
+      .replace(/^mi\s+riassumi\b/i, 'riassumi')
+      .replace(/^mi\s+mostri\b/i, 'mostra')
+      .replace(/^mi\s+fai\s+vedere\b/i, 'mostra')
+      .replace(/^mi\s+fai\s+una\s+domanda\b/i, 'fammi una domanda')
+      .replace(/^ci\s+(?:sposti|porti|metti|raduni|riunisci)(?:\s+tutti)?\b/i, 'sposta tutti');
+  }
+
+  // Remove redundant "a" after move verbs (keep "metti a <user> il ruolo <role>" intact!)
+  if (/^(?:sposta|porta|manda)\s+a\s+/i.test(text)) {
+    text = text.replace(/^(sposta|porta|manda)\s+a\s+/i, '$1 ');
+  } else if (/^metti\s+a\s+/i.test(text) && !/\bruolo\b/i.test(text)) {
+    text = text.replace(/^(metti)\s+a\s+/i, '$1 ');
+  }
+
+  return text.replace(/[.!?]+$/g, '').replace(/\s+/g, ' ').trim();
 }
 
 const SMALL_NUM_WORDS = {
@@ -133,26 +301,43 @@ function findBestTextChannel(guild, rawName) {
   return bestScore >= 55 ? best : null;
 }
 
-const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|raduna|riunisci|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad)|di\s+(?:a|ad)|dì\s+(?:a|ad)|vai\s+a\s+dire|manda\s+a\s+dire|avvisa|comunica|riferisci|scrivi\s+in\s+privato|manda\s+un\s+dm|chiedi\s+(?:a|ad|in|nel|nella)|chiudi\s+(?:la|il)|blocca\s+(?:la|il)|riapri\s+(?:la|il)|sblocca\s+(?:la|il)|traduci\s+in|ricordami|metti\s+(?:un\s+)?timer|registra\s+(?:il\s+)?briefing|inizia\s+(?:il\s+)?briefing|fine\s+briefing|stampa\s+(?:il\s+)?verbale|debrief|salva\s+(?:la\s+|questa\s+)?perla|imita|rispondi\s+come\s+farebbe|ascolta\s+tutti\s+e\s+(?:due|2)|fai\s+da\s+arbitro|segna\s+base|mostra\s+(?:la\s+)?mappa|abbiamo\s+avvistato|leggi\s+l'?(?:ultimo\s+)?id|ultimo\s+id|codice\s+invito)\b/i;
+const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|raduna|riunisci|sorteggia|scegli|estrai|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad)|di\s+(?:a|ad)|dì\s+(?:a|ad)|vai\s+a\s+dire|manda\s+a\s+dire|avvisa|comunica|riferisci|scrivi\s+in\s+privato|manda\s+un\s+dm|chiedi\s+(?:a|ad|in|nel|nella)|chiudi\s+(?:la|il|quest[ao]|qui)|blocca\s+(?:la|il|quest[ao]|qui)|riapri\s+(?:la|il|quest[ao]|qui)|sblocca\s+(?:la|il|quest[ao]|qui)|traduci\s+in|ricordami|avvisami|metti\s+(?:un\s+)?timer|rallenta|accelera|registra\s+(?:il\s+)?briefing|inizia\s+(?:il\s+)?briefing|fine\s+briefing|stampa\s+(?:il\s+)?verbale|debrief|salva\s+(?:la\s+|questa\s+)?perla|imita|rispondi\s+come\s+farebbe|ascolta\s+tutti\s+e\s+(?:due|2)|fai\s+da\s+arbitro|segna\s+base|mostra\s+(?:la\s+)?mappa|abbiamo\s+avvistato|abbiamo\s+\d+|ho\s+sbloccato|leggi\s+l'?(?:ultimo\s+)?id|leggimi\s+l'?(?:ultimo\s+)?id|detta|dettami|ultimo\s+id|codice\s+invito)\b/i;
 
 export function looksLikeVoiceAction(rawQuery) {
-  const q = fixGluedVoiceWords(String(rawQuery ?? '').trim());
+  const q = normalizeVoiceCommand(rawQuery);
   return ACTION_INTENT_REGEX.test(q);
 }
 
+export function getVoiceActionRetryHint(rawQuery) {
+  const q = normalizeVoiceCommand(rawQuery);
+  if (/\bruol[oi]\b/i.test(q)) {
+    return 'Non ho capito bene il ruolo o il nome. Dimmi ad esempio: dai il ruolo Raider a Marco.';
+  }
+  if (/^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|raduna|riunisci)\b/i.test(q)) {
+    return 'Non ho capito bene chi spostare o in quale canale. Ripetimi nome e canale.';
+  }
+  if (/\b(?:dm|privato|scrivi|dici|riferisci|avvisa|comunica)\b/i.test(q)) {
+    return 'Non ho capito a chi scrivere o cosa dire. Ripetimi destinatario e messaggio.';
+  }
+  if (/\b(?:id|codice|cifre|invit)\b/i.test(q)) {
+    return 'Non ho capito di chi leggere l\'ID. Dimmi ad esempio: leggi l\'ultimo ID di Marco.';
+  }
+  return 'Non ho capito bene il comando, ripetimelo più chiaro.';
+}
+
 export function parseVoiceAction(rawQuery) {
-  const q = fixGluedVoiceWords(String(rawQuery ?? '').trim().replace(/[.!?]+$/g, ''));
+  const q = normalizeVoiceCommand(rawQuery);
   if (!q) return null;
 
   // 0. Read latest 8-digit in-game invite ID from text channels
-  const idMatch = q.match(/^(?:(?:leggi|leggimi|dimmi|dammi|ripeti|qual\s+[eè]|quale\s+[eè]|trova)\s+(?:l[' ]?\s*)?)?(?:ultimo\s+id|id\s+per\s+invitare|id\s+invito|codice\s+invito|id\s+(?:da\s+|di\s+)?8\s+cifre|id(?:\s+in\s+game|\s+mandato|\s+inviato|\s+in\s+chat)?)(?:\s+(?:di|mandato\s+da|inviato\s+da)\s+([a-z0-9_.-]+))?(?:\s+(?:in|nel\s+canale|su)\s+([a-z0-9_ -]+))?$/i);
+  const idMatch = q.match(/^(?:(?:leggi|leggimi|detta|dettami|dimmi|dammi|ripeti|ripetimi|passami|qual\s+[eè]|quale\s+[eè]|trova)\s+(?:l[' ]?\s*)?)?(?:ultimo\s+(?:id|codice)(?:\s+(?:per\s+invitare|da\s+invitare|invito))?|id\s+(?:per\s+invitare|da\s+invitare|invito|gioco|in\s+game|mandato|inviato|in\s+chat|(?:da\s+|di\s+)?8\s+cifre)|codice\s+(?:per\s+invitare|da\s+invitare|invito)|numero\s+per\s+invitare|id)(?:\s+(?:di|mandato\s+da|inviato\s+da)\s+([a-z0-9_.-]+))?(?:\s+(?:in|nel\s+canale|su)\s+([a-z0-9_ -]+))?(?:\s+(?:che\s+(?:hanno|ha)\s+(?:mandato|inviato)|in\s+chat|nel\s+canale\s+testuale|in\s+game|nel\s+gioco))?$/i);
   if (idMatch) {
     const rawUser = idMatch[1]?.trim() || null;
     const rawCh = idMatch[2]?.trim() || null;
     const ignoreCh = rawCh && /^(?:chat|testo|canale\s+testuale|game|gioco)$/i.test(rawCh);
     return {
       type: 'read_game_id',
-      targetName: rawUser && !/^(?:8\s+cifre|gioco|chat)$/i.test(rawUser) ? cleanTarget(rawUser) : null,
+      targetName: rawUser && !/^(?:8\s+cifre|gioco|chat|invitare|invito)$/i.test(rawUser) ? cleanTarget(rawUser) : null,
       channelName: ignoreCh ? null : rawCh,
     };
   }
@@ -179,13 +364,13 @@ export function parseVoiceAction(rawQuery) {
     };
     return { type: 'voice_settings', voiceId: voiceMap[pick] };
   }
-  if (/\bparla\s+(?:pi[uù]\s+)?(?:lento|piano|lentamente)\b/i.test(q)) {
+  if (/\b(?:parla\s+(?:pi[uù]\s+)?(?:lento|piano|lentamente)|rallenta|vai\s+pi[uù]\s+(?:piano|lento))\b/i.test(q)) {
     return { type: 'voice_settings', rate: '-12%' };
   }
-  if (/\bparla\s+(?:pi[uù]\s+)?(?:veloce|velocemente|rapido)\b/i.test(q)) {
+  if (/\b(?:parla\s+(?:pi[uù]\s+)?(?:veloce|velocemente|rapido)|accelera|vai\s+pi[uù]\s+(?:veloce|rapido))\b/i.test(q)) {
     return { type: 'voice_settings', rate: '+12%' };
   }
-  if (/\bvelocit[aà]\s+normale\b/i.test(q)) {
+  if (/\b(?:velocit[aà]\s+normale|torna\s+a\s+velocit[aà]\s+normale)\b/i.test(q)) {
     return { type: 'voice_settings', rate: '+0%' };
   }
 
@@ -218,7 +403,8 @@ export function parseVoiceAction(rawQuery) {
   }
 
   // G. Intercom bridge between channels ("chiedi a Vocale 2 se sono pronti")
-  const intercomRel = q.match(/^chiedi\s+(?:al|nel|in)\s+canale\s+(sotto|sopra)\s+(?:se|di|quanto|quando|che|dove|come)\s+(.+)$/i);
+  const intercomRel = q.match(/^chiedi\s+(?:al|nel|nella|in)\s+(?:canale|stanza|vocale)\s+(?:di\s+)?(sotto|sopra)\s+(?:se|di|quanto|quando|che|dove|come)\s+(.+)$/i)
+    || q.match(/^chiedi\s+(?:di\s+|qui\s+)?(sotto|sopra)\s+(?:se|di|quanto|quando|che|dove|come)\s+(.+)$/i);
   if (intercomRel) {
     return {
       type: 'intercom_ask',
@@ -238,10 +424,10 @@ export function parseVoiceAction(rawQuery) {
   }
 
   // H. Lock / Unlock voice room
-  if (/^(?:chiudi|blocca)\s+(?:la\s+stanza|il\s+canale|questa\s+stanza|questo\s+canale)$/i.test(q)) {
+  if (/^(?:chiudi|blocca)(?:\s+un\s+attimo)?\s+(?:la\s+stanza|il\s+canale|questa\s+stanza|questo\s+canale|la\s+vocale|questa\s+vocale|questo\s+vocale|la\s+room|qui)(?:\s+(?:che|cos[iì]|perch[eé]|un\s+attimo).*)?$/i.test(q)) {
     return { type: 'room_lock', locked: true };
   }
-  if (/^(?:riapri|apri|sblocca)\s+(?:la\s+stanza|il\s+canale|questa\s+stanza|questo\s+canale)$/i.test(q)) {
+  if (/^(?:riapri|apri|sblocca)(?:\s+un\s+attimo)?\s+(?:la\s+stanza|il\s+canale|questa\s+stanza|questo\s+canale|la\s+vocale|questa\s+vocale|questo\s+vocale|la\s+room|qui)(?:\s+(?:che|cos[iì]|perch[eé]|un\s+attimo).*)?$/i.test(q)) {
     return { type: 'room_lock', locked: false };
   }
 
@@ -324,7 +510,8 @@ export function parseVoiceAction(rawQuery) {
   }
 
   // P0. Cross-channel situational awareness (#2)
-  const radarRel = q.match(/^(?:che|cosa)\s+(?:stanno\s+facendo|succede|dicono)\s+(?:nel|in|al)\s+canale\s+(sotto|sopra)$/i);
+  const radarRel = q.match(/^(?:che|cosa)\s+(?:stanno\s+facendo|succede|dicono)\s+(?:nel|nella|in|al)\s+(?:canale|stanza|vocale)\s+(?:di\s+)?(sotto|sopra)$/i)
+    || q.match(/^(?:che|cosa)\s+(?:stanno\s+facendo|succede|dicono)\s+(?:di\s+|qui\s+)?(sotto|sopra)$/i);
   if (radarRel) {
     return { type: 'channel_radar', channelName: null, direction: radarRel[1].toLowerCase() === 'sopra' ? 'above' : 'below' };
   }
@@ -410,21 +597,31 @@ export function parseVoiceAction(rawQuery) {
     }
   }
 
-  // 2. Move self relative ("spostami nel canale sotto / sopra")
-  const selfRel = q.match(/^(?:spostami|portami|mettimi|mandami)\s+(?:nel\s+canale\s+|nella\s+vocale\s+|in\s+quello\s+|in\s+|qui\s+)?(sotto|sotto questo|sotto a noi|quello sotto|prossimo|sopra|sopra questo|quello sopra|precedente)$/i);
+  // 2. Move self relative ("spostami nel canale sotto / stanza di sotto / sopra")
+  const selfRel = q.match(/^(?:spostami|portami|mettimi|mandami)\s+(?:(?:nel\s+canale|nella\s+vocale|nella\s+stanza|in\s+quello|in\s+quella|in|qui|qua|di)\s+)?(?:di\s+)?(sotto|sotto questo|sotto a noi|quello sotto|quella sotto|prossimo|successivo|gi[uù]|sopra|sopra questo|quello sopra|quella sopra|precedente)$/i);
   if (selfRel) {
     const isAbove = /sopra|precedente/i.test(selfRel[1]);
     return { type: 'move_relative', targetName: '__self__', direction: isAbove ? 'above' : 'below' };
   }
 
-  // 3. Move member relative ("sposta TIZIO nel canale sotto / qui sotto / sopra")
-  const moveRel = q.match(/^(?:sposta|porta|metti|manda)\s+(.+?)\s+(?:nel\s+canale\s+|nella\s+vocale\s+|in\s+quello\s+|in\s+|qui\s+)?(sotto|sotto questo|sotto a noi|quello sotto|prossimo|sopra|sopra questo|quello sopra|precedente)$/i);
+  // 3. Move member relative ("sposta TIZIO nel canale sotto / stanza di sotto / qui sotto / sopra")
+  const moveRel = q.match(/^(?:sposta|porta|metti|manda)\s+(.+?)\s+(?:(?:nel\s+canale|nella\s+vocale|nella\s+stanza|in\s+quello|in\s+quella|in|qui|qua|di)\s+)?(?:di\s+)?(sotto|sotto questo|sotto a noi|quello sotto|quella sotto|prossimo|successivo|gi[uù]|sopra|sopra questo|quello sopra|quella sopra|precedente)$/i);
   if (moveRel) {
     const isAbove = /sopra|precedente/i.test(moveRel[2]);
     return {
       type: 'move_relative',
       targetName: cleanTarget(moveRel[1]),
       direction: isAbove ? 'above' : 'below',
+    };
+  }
+
+  // 3b. Move member to caller's current channel ("porta Marco qui / da me / con me")
+  const moveToSelf = q.match(/^(?:sposta|porta|metti|manda)\s+(.+?)\s+(?:qui|qua|da\s+me|con\s+me|nel\s+mio\s+canale|nella\s+mia\s+stanza|nella\s+mia\s+vocale)$/i);
+  if (moveToSelf) {
+    return {
+      type: 'move_to_user',
+      targetName: cleanTarget(moveToSelf[1]),
+      anchorName: '__self__',
     };
   }
 
@@ -444,14 +641,14 @@ export function parseVoiceAction(rawQuery) {
     };
   }
 
-  // 6. Move self to named channel ("spostami in vocale due")
-  const selfToCh = q.match(/^(?:spostami|portami|mettimi|mandami)\s+(?:nel\s+canale|nella\s+vocale|nella\s+stanza|in|nel|nella)\s+(.+)$/i);
+  // 6. Move self to named channel ("spostami in vocale due" / "al canale 3")
+  const selfToCh = q.match(/^(?:spostami|portami|mettimi|mandami)\s+(?:nel\s+canale|nella\s+vocale|nella\s+stanza|al\s+canale|alla\s+vocale|su\s+vocale|sul\s+canale|sulla\s+vocale|in|nel|nella|su|sul|sulla|al|alla)\s+(.+)$/i);
   if (selfToCh) {
     return { type: 'move_to_channel', targetName: '__self__', channelName: selfToCh[1].trim() };
   }
 
   // 7. Move member to named channel ("sposta TIZIO in vocale due")
-  const moveToCh = q.match(/^(?:sposta|porta|metti|manda)\s+(.+?)\s+(?:nel\s+canale|nella\s+vocale|nella\s+stanza|in|nel|nella)\s+(.+)$/i);
+  const moveToCh = q.match(/^(?:sposta|porta|metti|manda)\s+(.+?)\s+(?:nel\s+canale|nella\s+vocale|nella\s+stanza|al\s+canale|alla\s+vocale|su\s+vocale|sul\s+canale|sulla\s+vocale|in|nel|nella|su|sul|sulla|al|alla)\s+(.+)$/i);
   if (moveToCh) {
     return {
       type: 'move_to_channel',
@@ -513,7 +710,7 @@ export async function executeVoiceAction(
   if (action.type === 'read_game_id') {
     let targetUserId = null;
     if (action.targetName) {
-      const targetMember = await findBestMember(guild, action.targetName, { db, preferVoice: true });
+      const targetMember = await findBestMember(guild, action.targetName, { db, preferVoice: true, preferredChannelId: currentVoiceChannelId });
       if (!targetMember) {
         return { ok: false, title: 'Utente non trovato', message: `Non trovo nessun utente simile a "${action.targetName}".` };
       }
@@ -781,7 +978,7 @@ export async function executeVoiceAction(
     if (action.op === 'set') {
       const target = action.targetName === 'io'
         ? callerMember
-        : await findBestMember(guild, action.targetName, { db, preferVoice: true });
+        : await findBestMember(guild, action.targetName, { db, preferVoice: true, preferredChannelId: currentVoiceChannelId });
       if (!target) {
         return { ok: false, title: 'Utente non trovato', message: `Non trovo nessuno simile a "${action.targetName}".` };
       }
@@ -927,13 +1124,13 @@ export async function executeVoiceAction(
 
   // P4. Quotes & Style Imitation (#12)
   if (action.type === 'quote_save') {
-    const target = await findBestMember(guild, action.targetName, { db, preferVoice: true });
+    const target = await findBestMember(guild, action.targetName, { db, preferVoice: true, preferredChannelId: currentVoiceChannelId });
     if (!target) return { ok: false, title: 'Membro non trovato', message: `Non trovo nessuno simile a "${action.targetName}".` };
     db.addMemberQuote({ guildId: guild.id, userId: target.id, quoteText: action.quoteText, createdBy: callerMember?.id || null });
     return { ok: true, title: 'Perla salvata', message: `Perla di ${target.displayName} salvata nella bacheca NAPL!` };
   }
   if (action.type === 'imitate_member') {
-    const target = await findBestMember(guild, action.targetName, { db, preferVoice: true });
+    const target = await findBestMember(guild, action.targetName, { db, preferVoice: true, preferredChannelId: currentVoiceChannelId });
     if (!target) return { ok: false, title: 'Membro non trovato', message: `Non trovo nessuno simile a "${action.targetName}".` };
     const quotes = db.listMemberQuotes(guild.id, target.id, 8).map((q) => q.quote_text);
     if (quotes.length === 0) {
@@ -1073,7 +1270,7 @@ export async function executeVoiceAction(
 
     const target = action.targetName === '__self__'
       ? callerMember
-      : await findBestMember(guild, action.targetName, { db, preferVoice: true });
+      : await findBestMember(guild, action.targetName, { db, preferVoice: true, preferredChannelId: currentVoiceChannelId });
 
     if (!target) {
       return { ok: false, title: 'Utente non trovato', message: `Non trovo nessun utente simile a "${action.targetName}".` };
@@ -1090,7 +1287,9 @@ export async function executeVoiceAction(
         return { ok: false, title: 'Nessun canale trovato', message: `Non c'è nessun canale vocale ${edge} a questo.` };
       }
     } else if (action.type === 'move_to_user') {
-      const anchor = await findBestMember(guild, action.anchorName, { db, preferVoice: true });
+      const anchor = action.anchorName === '__self__'
+        ? callerMember
+        : await findBestMember(guild, action.anchorName, { db, preferVoice: true, preferredChannelId: currentVoiceChannelId });
       if (!anchor) {
         return { ok: false, title: 'Utente destinazione non trovato', message: `Non trovo nessun utente simile a "${action.anchorName}".` };
       }
@@ -1140,7 +1339,7 @@ export async function executeVoiceAction(
       };
     }
 
-    const target = await findBestMember(guild, action.targetName, { db, preferVoice: true });
+    const target = await findBestMember(guild, action.targetName, { db, preferVoice: true, preferredChannelId: currentVoiceChannelId });
     if (!target) {
       return { ok: false, title: 'Utente non trovato', message: `Non trovo nessun utente simile a "${action.targetName}".` };
     }

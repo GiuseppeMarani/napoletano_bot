@@ -14,7 +14,24 @@ const NUMBER_WORDS = [
   ['dieci', '10'],
 ];
 
-const FILLER_CHANNEL_WORDS = /\b(?:il|la|lo|l'|del|della|nel|nella|canale|vocale|stanza|room|voice|ch)\b/g;
+const FILLER_CHANNEL_WORDS = /\b(?:il|la|lo|l'|del|della|nel|nella|canale|canali|vocale|vocal|voce|stanza|room|voice|ch|chat|numero|num|n|quello|quella|di|a|al|alla|su|sul|sulla)\b/g;
+
+function phoneticFoldTag(word) {
+  return String(word ?? '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '')
+    .replace(/ph/g, 'f')
+    .replace(/gi(?=[aeiou])/g, 'i')
+    .replace(/ch|ck|q|c/g, 'k')
+    .replace(/h/g, '')
+    .replace(/[jy]/g, 'i')
+    .replace(/w/g, 'v')
+    .replace(/z/g, 's')
+    .replace(/d/g, 't')
+    .replace(/b/g, 'p')
+    .replace(/u/g, 'o')
+    .replace(/(.)\1+/g, '$1');
+}
 
 export function normalizeSearch(text) {
   let out = String(text ?? '')
@@ -60,20 +77,32 @@ export function scoreFuzzyMatch(rawQuery, rawCandidate) {
   // Phonetic + Levenshtein similarity across full string and individual tokens
   const qFold = phoneticFoldIt(qCompact);
   const cFold = phoneticFoldIt(cCompact);
+  const qTag = qCompact.length >= 3 ? phoneticFoldTag(qCompact) : '';
+  const cTag = cCompact.length >= 3 ? phoneticFoldTag(cCompact) : '';
   const maxLen = Math.max(qCompact.length, cCompact.length);
   const distRaw = levenshtein(qCompact, cCompact);
   const distFold = levenshtein(qFold, cFold);
-  const bestDist = Math.min(distRaw, distFold);
+  const distTag = qTag && cTag ? levenshtein(qTag, cTag) : distRaw;
+  const bestDist = Math.min(distRaw, distFold, distTag);
   let bestScore = Math.round((1 - bestDist / maxLen) * 100);
+
+  if (qTag && cTag && qTag === cTag) {
+    bestScore = Math.max(bestScore, 92);
+  }
 
   for (const tok of cTokens) {
     const tMax = Math.max(qCompact.length, tok.length);
+    const tTag = tok.length >= 3 ? phoneticFoldTag(tok) : '';
     const tDist = Math.min(
       levenshtein(qCompact, tok),
       levenshtein(qFold, phoneticFoldIt(tok)),
+      qTag && tTag ? levenshtein(qTag, tTag) : tMax,
     );
     const tScore = Math.round((1 - tDist / tMax) * 90);
     if (tScore > bestScore) bestScore = tScore;
+    if (qTag && tTag && qTag === tTag) {
+      bestScore = Math.max(bestScore, 88);
+    }
   }
 
   // Multi-token overlap bonus (e.g., "canale 2" vs "squadra 2")
@@ -116,6 +145,7 @@ export function findRelativeVoiceChannel(guild, currentChannelId, direction = 'b
 export function findBestVoiceChannel(guild, rawName, minScore = 58) {
   const channels = getSortedVoiceChannels(guild);
   const strippedQuery = normalizeSearch(rawName).replace(FILLER_CHANNEL_WORDS, ' ').replace(/\s+/g, ' ').trim();
+  const isPureNumber = /^\d+$/.test(strippedQuery);
 
   let best = null;
   let bestScore = 0;
@@ -124,7 +154,13 @@ export function findBestVoiceChannel(guild, rawName, minScore = 58) {
     const s1 = scoreFuzzyMatch(rawName, ch.name);
     const chStripped = normalizeSearch(ch.name).replace(FILLER_CHANNEL_WORDS, ' ').replace(/\s+/g, ' ').trim();
     const s2 = strippedQuery && chStripped ? scoreFuzzyMatch(strippedQuery, chStripped) : 0;
-    const score = Math.max(s1, s2);
+    let score = Math.max(s1, s2);
+    if (isPureNumber) {
+      const chDigits = normalizeSearch(ch.name).match(/\b\d+\b/g) || [];
+      if (chDigits.includes(strippedQuery)) {
+        score = Math.max(score, 95);
+      }
+    }
     if (score > bestScore) {
       bestScore = score;
       best = ch;
@@ -154,9 +190,16 @@ export function findBestRole(guild, rawName, minScore = 60) {
   return bestScore >= minScore ? best : null;
 }
 
-export async function findBestMember(guild, rawName, { db = null, preferVoice = true, minScore = 58 } = {}) {
+export async function findBestMember(
+  guild,
+  rawName,
+  { db = null, preferVoice = true, preferredChannelId = null, minScore = 58 } = {},
+) {
   if (!guild || !rawName) return null;
-  const cleanQuery = normalizeSearch(rawName).replace(/\b(?:a|ad|da|di|il|la|lo|utente|player|persona)\b/g, ' ').replace(/\s+/g, ' ').trim();
+  const cleanQuery = normalizeSearch(rawName)
+    .replace(/\b(?:a|ad|da|di|il|la|lo|mio|amico|compagno|ragazzo|tipo|quello|chiamato|utente|player|persona)\b/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
   const q = cleanQuery || rawName;
 
   const scoreCandidate = (member) => {
@@ -176,8 +219,12 @@ export async function findBestMember(guild, rawName, { db = null, preferVoice = 
       const s = scoreFuzzyMatch(q, n);
       if (s > max) max = s;
     }
-    if (max >= minScore && preferVoice && member.voice?.channelId) {
-      max += 6;
+    if (max >= minScore) {
+      if (preferredChannelId && member.voice?.channelId === preferredChannelId) {
+        max += 10;
+      } else if (preferVoice && member.voice?.channelId) {
+        max += 6;
+      }
     }
     return max;
   };
