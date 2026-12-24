@@ -621,7 +621,7 @@ async function synthesizeWithLlm(query, crossRef, styleName, config, recentConte
           Authorization: `Bearer ${config.groqApiKey}`,
         },
         body: JSON.stringify({
-          model: 'openai/gpt-oss-20b',
+          model: 'qwen/qwen3.8-27b',
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userMessage },
@@ -765,7 +765,7 @@ export async function answerGeneralWithLlm(query, { config, styleName = 'napolet
           Authorization: `Bearer ${config.groqApiKey}`,
         },
         body: JSON.stringify({
-          model: 'openai/gpt-oss-20b',
+          model: 'qwen/qwen3.8-27b',
           messages: [
             { role: 'system', content: systemPrompt },
             { role: 'user', content: userMessage },
