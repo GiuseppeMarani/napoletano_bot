@@ -524,3 +524,81 @@ export async function researchRobRunTopic(query, { config, styleName = 'napoleta
     usedLlm: Boolean(llmSummary),
   };
 }
+
+export async function answerGeneralWithLlm(query, { config, styleName = 'napoletano', recentContext = '' }) {
+  if (!config?.groqApiKey && !config?.geminiApiKey && !config?.openaiApiKey) {
+    return null;
+  }
+
+  const systemPrompt = buildSystemPrompt(styleName);
+  const contextLine = recentContext ? `CONTESTO CANALE RECENTE:\n${recentContext}\n` : '';
+  const userMessage = `${contextLine}DOMANDA GENERALE (rispondi in modo diretto, utile e sintetico; se riguarda un numero esatto di ROB RUN che non conosci con certezza, dillo in 1 frase): ${query}`;
+
+  try {
+    if (config.groqApiKey) {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.groqApiKey}`,
+        },
+        body: JSON.stringify({
+          model: 'llama-3.3-70b-versatile',
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userMessage },
+          ],
+          temperature: 0.4,
+          max_tokens: 140,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return data?.choices?.[0]?.message?.content?.trim() || null;
+      }
+    } else if (config.geminiApiKey) {
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ parts: [{ text: userMessage }] }],
+          safetySettings: GEMINI_GAMING_SAFETY,
+          generationConfig: { temperature: 0.4, maxOutputTokens: 140 },
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+      }
+    } else if (config.openaiApiKey) {
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.openaiApiKey}`,
+        },
+        body: JSON.stringify({
+          model: 'gpt-4o-mini',
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userMessage },
+          ],
+          temperature: 0.4,
+          max_tokens: 140,
+        }),
+        signal: AbortSignal.timeout(8000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        return data?.choices?.[0]?.message?.content?.trim() || null;
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}

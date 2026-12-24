@@ -3,7 +3,7 @@ import { getChannelContext, recordChannelTurn } from './channelSessionStore.js';
 import { calculateRaid } from './raidCalculator.js';
 import { formatRomeDateTime, getBusinessSitDownStatus, getNextDistrictSitDown, getNextWipe } from './scheduleService.js';
 import { fetchPlayerCount } from './steamService.js';
-import { normalizeText, researchRobRunTopic } from './researchService.js';
+import { answerGeneralWithLlm, normalizeText, researchRobRunTopic } from './researchService.js';
 import { cleanSpeechText } from './ttsService.js';
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -88,6 +88,55 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
     const reply = isNapl
       ? 'Figurati uagliò, sempre a disposizione!'
       : 'Di nulla, sempre disponibile!';
+    return buildQuickReply('Napoletano', reply, styleName);
+  }
+  if (/(che ore sono|che ora e|orario di adesso|dimmi l ora)/.test(q)) {
+    const nowIt = new Intl.DateTimeFormat('it-IT', {
+      timeZone: config.timezone || 'Europe/Rome',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).format(new Date());
+    const reply = isNapl ? `Sono le ${nowIt}, uagliò!` : `Sono le ${nowIt} (ora italiana).`;
+    return buildQuickReply('Ora italiana', reply, styleName);
+  }
+  if (/(come faccio soldi|fare soldi|soldi veloci|guadagnare veloce|farm soldi)/.test(q)) {
+    const reply = 'Per fare soldi veloci: rapina negozi e gioiellerie senza uccidere i commessi, completa set Collection Crates allo Smuggler (+400 mila dollari extra), poi ricicla tutto al Laundering Desk e deposita in banca.';
+    return buildQuickReply('Soldi veloci — ROB RUN', reply, styleName);
+  }
+  if (/(dove si trova|dov e|dove sta).*(banca|bank)/.test(q)) {
+    return buildQuickReply('Looty Bay Bank', 'La Banca di Looty Bay si trova a Downtown, sull\'isola est.', styleName);
+  }
+  if (/(dove si trova|dov e|dove sta).*(grand hotel|hotel)/.test(q)) {
+    return buildQuickReply('Grand Hotel', 'Il Grand Hotel si trova a Sunny Beach, sull\'isola sud-ovest di Looty Bay.', styleName);
+  }
+  if (/(dove si trova|dov e|dove sta).*(art gallery|galleria|polizia|centrale)/.test(q)) {
+    return buildQuickReply('Palmside', 'La Galleria d\'Arte e la Stazione di Polizia si trovano entrambe a Palmside, l\'isola centrale di Looty Bay.', styleName);
+  }
+  if (/(dove si trova|dov e|dove sta).*(highlands|shadow governor)/.test(q)) {
+    return buildQuickReply('Highlands', 'Highlands è il distretto Livello 3 al centro della mappa del deserto.', styleName);
+  }
+  if (/(dove si trova|dov e|dove sta).*(lenny|motel)/.test(q)) {
+    return buildQuickReply("Lenny's Motel", "Lenny's Motel è uno degli hub esterni accessibili direttamente dalla mappa globale.", styleName);
+  }
+  if (/(come difendere la base|difesa base|difendere base|proteggere la base)/.test(q)) {
+    return buildQuickReply(
+      'Difesa Base — ROB RUN',
+      'Riempi gli slot di ogni pannello con i migliori fusibili, installa un Allarme di Clan, e ricicla e deposita sempre i soldi in banca prima di sloggare: non esiste protezione offline totale.',
+      styleName,
+    );
+  }
+  if (/(inizio wipe|appena iniziato|consigli principiante|consigli base)/.test(q)) {
+    return buildQuickReply(
+      'Consigli inizio wipe',
+      'A inizio wipe: apri subito il conto in banca, gira negozi con DP-9 o KL-545 senza uccidere i commessi, affitta un lotto nel deserto e punta alle Collection Crates.',
+      styleName,
+    );
+  }
+  if (/(racconta una battuta|dimmi una battuta|fammi ridere)/.test(q)) {
+    const reply = isNapl
+      ? 'Sai qual è la differenza tra un raid a una villa e un caffè? Col caffè almeno dormi tranquillo!'
+      : 'Un criminale entra in banca a Looty Bay senza trapano e chiede: accettate il bancomat?';
     return buildQuickReply('Napoletano', reply, styleName);
   }
 
@@ -299,6 +348,26 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
 
   // 3. Cross-referenced search across 2-3+ reliable sites
   const web = await researchRobRunTopic(rawQuery, { config, styleName, recentContext });
+
+  // 4. Smart general LLM fallback when web cross-ref finds 0 sources and an LLM key exists
+  if (web.sources.length === 0) {
+    const llmReply = await answerGeneralWithLlm(rawQuery, { config, styleName, recentContext });
+    if (llmReply) {
+      const result = {
+        sourceType: 'local',
+        title: `Napoletano — "${rawQuery.slice(0, 60)}"`,
+        answerText: llmReply,
+        speechText: cleanSpeechText(llmReply),
+        confidence: 'media',
+        confidenceLabel: '🟡 Risposta AI generale (nessuna fonte ROB RUN diretta)',
+        sources: [],
+        usedLlm: true,
+      };
+      recordChannelTurn(sessionKey, rawQuery, result.speechText);
+      return result;
+    }
+  }
+
   const result = {
     sourceType: 'web_crossref',
     title: `Ricerca incrociata — "${rawQuery.slice(0, 60)}"`,

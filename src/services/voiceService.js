@@ -6,7 +6,7 @@ import {
   joinVoiceChannel,
   VoiceConnectionStatus,
 } from '@discordjs/voice';
-import prism from 'prism-media';
+import OpusScript from 'opusscript';
 import { getStyle } from '../data/robrunData.js';
 import { clearChannelSession } from './channelSessionStore.js';
 import { answerQuestion } from './knowledgeEngine.js';
@@ -19,12 +19,14 @@ import {
   warmUpLocalStt,
 } from './sttService.js';
 import { DEFAULT_TTS_VOICE, synthesizeVoiceResource } from './ttsService.js';
+import { pickJoinGreeting } from './voiceGreetings.js';
 import { getWorkersForGuild } from './voicePool.js';
 import { extractWakewordCommand, isStopCommand } from './wakeword.js';
 import { COLORS, createBaseEmbed, truncate } from '../utils/embeds.js';
 
 // Strictly keyed by voiceChannelId so every voice channel has an isolated session
 const sessions = new Map();
+const lastGreetingByGuild = new Map();
 const MIN_PCM_BYTES = Math.floor(48000 * 4 * 0.30);
 const MAX_PCM_BYTES = Math.floor(48000 * 4 * 12);
 const FOLLOW_UP_WINDOW_MS = 12_000;
@@ -225,6 +227,8 @@ function attachReceiverListener(session) {
     if (member?.user?.bot) return;
 
     session.activeUsers.add(userId);
+    console.log(`[voice:${session.voiceChannelName}] 🔊 Speaking START da ${member?.user?.username || userId}`);
+
     const opusStream = connection.receiver.subscribe(userId, {
       end: {
         behavior: EndBehaviorType.AfterSilence,
@@ -234,9 +238,9 @@ function attachReceiverListener(session) {
 
     let decoder;
     try {
-      decoder = new prism.opus.Decoder({ rate: 48000, channels: 2, frameSize: 960 });
+      decoder = new OpusScript(48000, 2, OpusScript.Application.AUDIO);
     } catch (err) {
-      console.error(`[voice:${session.voiceChannelName}] ⚠️ Errore decoder Opus:`, err.message);
+      console.error(`[voice:${session.voiceChannelName}] ⚠️ Errore init OpusScript:`, err.message);
       opusStream.destroy();
       session.activeUsers.delete(userId);
       return;
@@ -244,35 +248,62 @@ function attachReceiverListener(session) {
 
     const chunks = [];
     let totalBytes = 0;
+    let decodedPackets = 0;
+    let skippedPackets = 0;
     let finished = false;
 
     const finalize = (err) => {
       if (err) {
-        console.warn(`[voice:${session.voiceChannelName}] ⚠️ Errore stream audio (${userId}):`, err.message ?? err);
+        console.warn(`[voice:${session.voiceChannelName}] ⚠️ Errore stream Opus (${userId}):`, err.message ?? err);
       }
       if (finished) return;
       finished = true;
       session.activeUsers.delete(userId);
-      decoder.destroy();
-      opusStream.destroy();
+      try {
+        decoder.delete();
+      } catch {
+        // ignore
+      }
+      try {
+        opusStream.destroy();
+      } catch {
+        // ignore
+      }
+      if (skippedPackets > 0) {
+        console.log(`[voice:${session.voiceChannelName}] 📦 Pacchetti Opus: ${decodedPackets} ok, ${skippedPackets} scartati`);
+      }
       if (totalBytes > 0) {
         void processUserAudio(session, userId, Buffer.concat(chunks));
+      } else {
+        console.log(`[voice:${session.voiceChannelName}] ⏭️ Nessun frame audio valido ricevuto da ${userId}`);
       }
     };
 
-    opusStream.on('error', (err) => finalize(err));
-    decoder.on('error', (err) => finalize(err));
-    decoder.on('data', (chunk) => {
-      if (totalBytes + chunk.length > MAX_PCM_BYTES) {
-        finalize();
-        return;
+    opusStream.on('data', (packet) => {
+      if (finished || session.destroyed) return;
+      if (!packet || packet.length === 0) return;
+      // Ignore Discord DTX silence frames (<= 3 bytes)
+      if (packet.length <= 3) return;
+      try {
+        const pcm = decoder.decode(packet);
+        if (pcm && pcm.length > 0) {
+          decodedPackets += 1;
+          if (totalBytes + pcm.length > MAX_PCM_BYTES) {
+            finalize();
+            return;
+          }
+          chunks.push(Buffer.from(pcm));
+          totalBytes += pcm.length;
+        }
+      } catch {
+        // Skip single corrupt/DAVE-transition packet without breaking the stream!
+        skippedPackets += 1;
       }
-      chunks.push(chunk);
-      totalBytes += chunk.length;
     });
-    decoder.on('end', () => finalize());
 
-    opusStream.pipe(decoder);
+    opusStream.on('error', (err) => finalize(err));
+    opusStream.on('end', () => finalize());
+    opusStream.on('close', () => finalize());
   });
 }
 
@@ -387,10 +418,27 @@ export async function joinGuildVoice({
 
   const settings = db.getGuildSettings(guildId);
   const style = getStyle(settings.style);
-  const greeting = style.id === 'napoletano'
-    ? 'Eccomi uagliù! Dite Napoletano quando vi serve qualcosa.'
-    : 'Connesso alla vocale. Pronuncia Napoletano per farmi una domanda.';
-  enqueueSpeech(session, greeting);
+  const channelObj = workerGuild.channels.cache.get(voiceChannelId);
+  const humanIds = channelObj?.members
+    ? [...channelObj.members.values()].filter((m) => !m?.user?.bot).map((m) => m.id)
+    : [];
+  const seenMap = db.getVoiceSeenUsers(guildId, humanIds);
+  const lastPhrase = lastGreetingByGuild.get(guildId) ?? null;
+  const greeting = pickJoinGreeting({
+    styleName: style.id,
+    humanIds,
+    seenMap,
+    lastPhrase,
+  });
+
+  if (greeting) {
+    lastGreetingByGuild.set(guildId, greeting);
+    db.markVoiceUsersGreeted(guildId, humanIds);
+    console.log(`[voice:${voiceChannelName}] 💬 Saluto ingresso (${humanIds.length} presenti): "${greeting}"`);
+    enqueueSpeech(session, greeting);
+  } else {
+    console.log(`[voice:${voiceChannelName}] 🤫 Ingresso silenzioso (utenti già salutati negli ultimi 2 minuti).`);
+  }
 
   return {
     alreadyActive: false,

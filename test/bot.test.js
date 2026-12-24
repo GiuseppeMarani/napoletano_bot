@@ -9,6 +9,7 @@ import { computePcmRms, getActiveSttProvider, isNoiseTranscript, MIN_SPEECH_RMS,
 import { DEFAULT_TTS_VOICE, ITALIAN_VOICES, splitTtsChunks } from '../src/services/ttsService.js';
 import { clearChannelSession, getChannelContext, recordChannelTurn } from '../src/services/channelSessionStore.js';
 import { countHumanMembers, shouldAutoJoinChannel } from '../src/services/voiceAutoManager.js';
+import { FIRST_TIME_GREETINGS, pickJoinGreeting, RECENT_GREET_COOLDOWN_MS, RETURNING_GREETINGS } from '../src/services/voiceGreetings.js';
 import { parseWorkerTokens } from '../src/config.js';
 import { ChannelType } from 'discord.js';
 import { crossReferenceFindings, extractSitemapUrls, stripHtml } from '../src/services/researchService.js';
@@ -258,6 +259,18 @@ test('knowledgeEngine: answers known local topics immediately', () => {
   assert.ok(forzaNapoli);
   assert.ok(forzaNapoli.speechText.toLowerCase().includes('napoli'));
 
+  const ora = matchLocalKnowledge('che ore sono?');
+  assert.ok(ora);
+  assert.match(ora.speechText, /\d{2}:\d{2}/);
+
+  const soldi = matchLocalKnowledge('come faccio soldi veloci?');
+  assert.ok(soldi);
+  assert.ok(soldi.speechText.toLowerCase().includes('laundering'));
+
+  const doveBanca = matchLocalKnowledge('dove si trova la banca?');
+  assert.ok(doveBanca);
+  assert.ok(doveBanca.speechText.toLowerCase().includes('downtown'));
+
   assert.equal(MIN_SPEECH_RMS, 90);
 
   const unknown = matchLocalKnowledge('quanto costa lo yacht d oro di Natale 2027');
@@ -393,6 +406,56 @@ test('voiceAutoManager: joins with >=1 human up to 4 channels, skips AFK/bots/St
   assert.equal(shouldAutoJoinChannel({ channel: afk, guildAfkChannelId: 'afk', maxChannels: 4 }), false);
   assert.equal(shouldAutoJoinChannel({ channel: oneHuman, autoEnabled: false, maxChannels: 4 }), false);
   assert.equal(shouldAutoJoinChannel({ channel: oneHuman, alreadyActiveOrPending: true, maxChannels: 4 }), false);
+});
+
+test('voiceGreetings and voice_seen_users avoid repeating wakeword intro and respect cooldown', () => {
+  const db = createDatabase(':memory:');
+  try {
+    const now = 1_000_000_000;
+    // First time user enters -> gets intro mentioning Napoletano
+    const seenEmpty = db.getVoiceSeenUsers('g1', ['u1']);
+    const first = pickJoinGreeting({ styleName: 'napoletano', humanIds: ['u1'], seenMap: seenEmpty, now, random: () => 0 });
+    assert.ok(FIRST_TIME_GREETINGS.napoletano.includes(first));
+    assert.ok(first.toLowerCase().includes('napoletano'));
+
+    db.markVoiceUsersGreeted('g1', ['u1'], now);
+
+    // Same user within 2-minute anti-spam cooldown -> null (silent!)
+    const seenNow = db.getVoiceSeenUsers('g1', ['u1']);
+    const cooldown = pickJoinGreeting({
+      styleName: 'napoletano',
+      humanIds: ['u1'],
+      seenMap: seenNow,
+      now: now + RECENT_GREET_COOLDOWN_MS - 1000,
+    });
+    assert.equal(cooldown, null);
+
+    // Same user later -> short funny returning greeting (no wakeword instructions!)
+    const later = pickJoinGreeting({
+      styleName: 'napoletano',
+      humanIds: ['u1'],
+      seenMap: seenNow,
+      lastPhrase: RETURNING_GREETINGS.napoletano[0],
+      now: now + RECENT_GREET_COOLDOWN_MS + 5000,
+      random: () => 0,
+    });
+    assert.ok(RETURNING_GREETINGS.napoletano.includes(later));
+    assert.notEqual(later, RETURNING_GREETINGS.napoletano[0]);
+    assert.equal(later.toLowerCase().includes('dite napoletano'), false);
+    assert.equal(later.toLowerCase().includes('chiedetemi'), false);
+
+    // If a brand new user u2 is present alongside u1 -> intro allowed once for u2
+    const mixed = pickJoinGreeting({
+      styleName: 'napoletano',
+      humanIds: ['u1', 'u2'],
+      seenMap: db.getVoiceSeenUsers('g1', ['u1', 'u2']),
+      now: now + RECENT_GREET_COOLDOWN_MS + 5000,
+      random: () => 0,
+    });
+    assert.ok(FIRST_TIME_GREETINGS.napoletano.includes(mixed));
+  } finally {
+    db.close();
+  }
 });
 
 test('commands: all 12 slash commands are valid and satisfy Discord limits', () => {

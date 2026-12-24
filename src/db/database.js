@@ -93,6 +93,14 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
       status TEXT NOT NULL DEFAULT 'open',
       created_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS voice_seen_users (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      greet_count INTEGER NOT NULL DEFAULT 0,
+      last_greeted_at INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, user_id)
+    );
   `);
 
   // Safe migrations for existing SQLite databases
@@ -223,6 +231,15 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
   const stmtGetEvent = db.prepare('SELECT * FROM clan_events WHERE id = ?');
   const stmtUpdateEventLists = db.prepare('UPDATE clan_events SET participants_json = ?, reserves_json = ? WHERE id = ?');
   const stmtCloseEvent = db.prepare("UPDATE clan_events SET status = 'closed' WHERE id = ?");
+
+  const stmtGetSeenUser = db.prepare('SELECT * FROM voice_seen_users WHERE guild_id = ? AND user_id = ?');
+  const stmtUpsertSeenUser = db.prepare(`
+    INSERT INTO voice_seen_users (guild_id, user_id, greet_count, last_greeted_at)
+    VALUES (?, ?, 1, ?)
+    ON CONFLICT(guild_id, user_id) DO UPDATE SET
+      greet_count = greet_count + 1,
+      last_greeted_at = excluded.last_greeted_at
+  `);
 
   function mapSos(row) {
     if (!row) return null;
@@ -431,6 +448,23 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
       if (!event) return null;
       stmtCloseEvent.run(id);
       return this.getEvent(id);
+    },
+
+    getVoiceSeenUsers(guildId, userIds = []) {
+      const map = new Map();
+      for (const userId of userIds) {
+        if (!userId) continue;
+        const row = stmtGetSeenUser.get(guildId, userId);
+        if (row) map.set(userId, { ...row });
+      }
+      return map;
+    },
+
+    markVoiceUsersGreeted(guildId, userIds = [], now = Date.now()) {
+      for (const userId of userIds) {
+        if (!userId) continue;
+        stmtUpsertSeenUser.run(guildId, userId, now);
+      }
     },
 
     close() {
