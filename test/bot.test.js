@@ -7,6 +7,8 @@ import { stripSteamMarkup } from '../src/services/steamService.js';
 import { extractWakewordCommand, isStopCommand } from '../src/services/wakeword.js';
 import { computePcmRms, isNoiseTranscript, MIN_SPEECH_RMS, pcm48kStereoToWav16kMono } from '../src/services/sttService.js';
 import { DEFAULT_TTS_VOICE, ITALIAN_VOICES, splitTtsChunks } from '../src/services/ttsService.js';
+import { clearChannelSession, getChannelContext, recordChannelTurn } from '../src/services/channelSessionStore.js';
+import { parseWorkerTokens } from '../src/config.js';
 import { crossReferenceFindings, extractSitemapUrls, stripHtml } from '../src/services/researchService.js';
 import { matchLocalKnowledge } from '../src/services/knowledgeEngine.js';
 import { createDatabase } from '../src/db/database.js';
@@ -289,6 +291,40 @@ test('database: full SQLite CRUD lifecycle in memory', () => {
   } finally {
     db.close();
   }
+});
+
+test('channelSessionStore and parseWorkerTokens keep sessions isolated per channel', () => {
+  clearChannelSession('voice:v1');
+  clearChannelSession('voice:v2');
+  clearChannelSession('text:t1');
+
+  recordChannelTurn('voice:v1', 'domanda mansion', '240 difesa');
+  recordChannelTurn('voice:v2', 'domanda banca', 'serve drill');
+  recordChannelTurn('text:t1', 'domanda hotel', 'serve jammer');
+
+  assert.ok(getChannelContext('voice:v1').includes('mansion'));
+  assert.equal(getChannelContext('voice:v1').includes('banca'), false);
+  assert.ok(getChannelContext('voice:v2').includes('banca'));
+  assert.equal(getChannelContext('voice:v2').includes('mansion'), false);
+  assert.ok(getChannelContext('text:t1').includes('jammer'));
+
+  // Enforce max 4 turns (2 Q&A pairs)
+  recordChannelTurn('voice:v1', 'q2', 'a2');
+  recordChannelTurn('voice:v1', 'q3', 'a3');
+  assert.equal(getChannelContext('voice:v1').includes('domanda mansion'), false);
+  assert.ok(getChannelContext('voice:v1').includes('q3'));
+
+  // Clearing one channel does not touch another
+  clearChannelSession('voice:v1');
+  assert.equal(getChannelContext('voice:v1'), '');
+  assert.ok(getChannelContext('voice:v2').includes('banca'));
+
+  // parseWorkerTokens trims, deduplicates, and excludes primary token
+  assert.deepEqual(
+    parseWorkerTokens(' primary , tok2 , tok3 , tok2 , , ', 'primary'),
+    ['tok2', 'tok3'],
+  );
+  assert.deepEqual(parseWorkerTokens('', 'primary'), []);
 });
 
 test('commands: all 12 slash commands are valid and satisfy Discord limits', () => {

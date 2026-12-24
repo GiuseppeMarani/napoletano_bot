@@ -45,6 +45,7 @@ Guida completa di riferimento del bot Discord **`napoletano_bot`** per il **clan
    - **Cooldown crosstalk:** 2,5 secondi per utente per evitare doppie attivazioni.
 5. **Voce neurale italiana gratuita (`msedge-tts`):** usa **Microsoft Edge Neural TTS** (default `it-IT-GiuseppeMultilingualNeural`; cambiabile con `/voce timbro` tra *Giuseppe*, *Diego*, *Elsa*, *Isabella*) con **fallback automatico a Google TTS** in caso di errore.
 6. **Cache 10 minuti + prompt gaming anti-censura:** le domande ripetute usano la cache locale (**0 token sprecati**); il prompt dichiara esplicitamente il contesto videoludico di **ROB RUN** (armi, rapine, raid, riciclaggio, polizia in gioco) evitando falsi rifiuti e limitando le sintesi a **160 token** concisi e concreti (`BLOCK_ONLY_HIGH` su Gemini).
+7. **Sessioni separate per canale & multi-canale simultaneo (`VOICE_WORKER_TOKENS`):** ogni canale testuale (`text:<id>`) e ogni canale vocale (`voice:<id>`) ha una **sessione completamente isolata** (coda audio, stato wakeword, contesto degli ultimi 2 scambi). Su Discord un singolo account bot può stare in 1 solo canale vocale per server: per far parlare Napoletano in **2, 3 o più canali vocali contemporaneamente nello stesso server**, basta aggiungere altri token bot gratuiti in `VOICE_WORKER_TOKENS=token2,token3` nel `.env` e invitarli nel server — verranno gestiti tutti dallo stesso processo!
 
 ---
 

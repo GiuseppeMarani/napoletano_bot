@@ -52,6 +52,12 @@ Apri questo link per invitare **`Napoletano`** nel server NAPL (include `Connett
   - **Alternativa gratuita:** `GEMINI_API_KEY=...` (https://aistudio.google.com/apikey).
   - **Altre opzioni:** `OPENAI_API_KEY=...` oppure `STT_API_URL=...` (Whisper locale).
 
+- **Sessioni separate & più canali vocali contemporaneamente:** ogni canale testuale e vocale ha memoria, coda audio e ascolto separati. Discord limita 1 canale vocale per singolo account bot: per avere Napoletano in **2+ canali vocali nello stesso momento** nel server NAPL, crea 1 o più bot secondari nel Developer Portal, invitali nel server e inserisci i loro token nel `.env` così:
+  ```env
+  VOICE_WORKER_TOKENS=token_bot_2,token_bot_3
+  ```
+  Il bot gestirà tutti i worker dallo stesso processo (`pm2.cmd restart napoletano_bot`). Controlla lo stato di tutti i canali con **`/voce stato`**.
+
 Poi riavvia il bot con `pm2.cmd restart napoletano_bot`.
 
 ---

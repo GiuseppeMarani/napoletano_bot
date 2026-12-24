@@ -1,4 +1,5 @@
 import { ARMORS, BUILDINGS, GUIDES, HEISTS, LINKS, WEAPONS } from '../data/robrunData.js';
+import { getChannelContext, recordChannelTurn } from './channelSessionStore.js';
 import { calculateRaid } from './raidCalculator.js';
 import { formatRomeDateTime, getBusinessSitDownStatus, getNextDistrictSitDown, getNextWipe } from './scheduleService.js';
 import { fetchPlayerCount } from './steamService.js';
@@ -206,7 +207,7 @@ function buildGuideResult(guide, speechText) {
   };
 }
 
-export async function answerQuestion(rawQuery, { db = null, config = {}, guildId = null } = {}) {
+export async function answerQuestion(rawQuery, { db = null, config = {}, guildId = null, sessionKey = null } = {}) {
   const q = normalizeText(rawQuery);
   const settings = db && guildId ? db.getGuildSettings(guildId) : { style: 'napoletano', region: 'EU' };
   const styleName = settings.style || 'napoletano';
@@ -217,7 +218,7 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
       const count = await fetchPlayerCount(config.steamAppId);
       const formatted = new Intl.NumberFormat('it-IT').format(count);
       const text = `Su Steam ci sono **${formatted}** giocatori online su ROB RUN in questo momento.`;
-      return {
+      const result = {
         sourceType: 'local',
         title: 'Giocatori Online — Steam',
         answerText: text,
@@ -226,6 +227,8 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
         confidenceLabel: '🟢 Alta (API ufficiale Steam live)',
         sources: [{ domain: 'store.steampowered.com', title: 'Steam Player Count', url: LINKS.steam, snippet: text }],
       };
+      recordChannelTurn(sessionKey, rawQuery, result.speechText);
+      return result;
     } catch {
       // Fall through to web research
     }
@@ -233,15 +236,26 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
 
   // 1. Instant local match (0 network / 0 tokens)
   const local = matchLocalKnowledge(rawQuery, { db, config, guildId });
-  if (local) return local;
+  if (local) {
+    recordChannelTurn(sessionKey, rawQuery, local.speechText);
+    return local;
+  }
 
-  // 2. 10-minute cache check for repeated web questions (0 tokens!)
+  // 2. Per-channel isolated context (skip shared cache only on short follow-ups with active context)
+  const recentContext = sessionKey ? getChannelContext(sessionKey) : '';
+  const isShortFollowUp = Boolean(recentContext) && q.split(/\s+/).filter(Boolean).length < 5;
+
   const cacheKey = `${styleName}:${q}`;
-  const cached = getCached(cacheKey);
-  if (cached) return cached;
+  if (!isShortFollowUp) {
+    const cached = getCached(cacheKey);
+    if (cached) {
+      recordChannelTurn(sessionKey, rawQuery, cached.speechText);
+      return cached;
+    }
+  }
 
   // 3. Cross-referenced search across 2-3+ reliable sites
-  const web = await researchRobRunTopic(rawQuery, { config, styleName });
+  const web = await researchRobRunTopic(rawQuery, { config, styleName, recentContext });
   const result = {
     sourceType: 'web_crossref',
     title: `Ricerca incrociata — "${rawQuery.slice(0, 60)}"`,
@@ -253,8 +267,9 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
     usedLlm: web.usedLlm,
   };
 
-  if (web.sources.length > 0) {
+  if (web.sources.length > 0 && !isShortFollowUp) {
     setCached(cacheKey, result);
   }
+  recordChannelTurn(sessionKey, rawQuery, result.speechText);
   return result;
 }

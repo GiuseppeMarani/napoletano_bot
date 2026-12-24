@@ -3,8 +3,24 @@ import 'dotenv/config';
 const parsedPollSeconds = Number.parseInt(process.env.POLL_INTERVAL_SECONDS ?? '60', 10);
 const pollSeconds = Number.isFinite(parsedPollSeconds) && parsedPollSeconds >= 15 ? parsedPollSeconds : 60;
 
+export function parseWorkerTokens(raw = '', primaryToken = '') {
+  if (!raw || typeof raw !== 'string') return [];
+  const primary = String(primaryToken ?? '').trim();
+  const seen = new Set();
+  const result = [];
+  for (const part of raw.split(',')) {
+    const token = part.trim();
+    if (!token || token === primary || seen.has(token)) continue;
+    seen.add(token);
+    result.push(token);
+  }
+  return result;
+}
+
+const discordToken = process.env.DISCORD_TOKEN?.trim() ?? '';
+
 export const config = {
-  discordToken: process.env.DISCORD_TOKEN?.trim() ?? '',
+  discordToken,
   discordClientId: process.env.DISCORD_CLIENT_ID?.trim() ?? '',
   discordGuildId: process.env.DISCORD_GUILD_ID?.trim() ?? '',
   steamAppId: process.env.STEAM_APP_ID?.trim() || '4262460',
@@ -13,6 +29,7 @@ export const config = {
   timezone: 'Europe/Rome',
   voiceWakeword: (process.env.VOICE_WAKEWORD?.trim() || 'napoletano').toLowerCase(),
   ttsVoice: process.env.TTS_VOICE?.trim() || 'it-IT-GiuseppeMultilingualNeural',
+  voiceWorkerTokens: parseWorkerTokens(process.env.VOICE_WORKER_TOKENS, discordToken),
   sttProvider: (process.env.STT_PROVIDER?.trim() || 'auto').toLowerCase(),
   groqApiKey: process.env.GROQ_API_KEY?.trim() ?? '',
   geminiApiKey: process.env.GEMINI_API_KEY?.trim() ?? '',

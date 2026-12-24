@@ -8,6 +8,7 @@ import {
 } from '@discordjs/voice';
 import prism from 'prism-media';
 import { getStyle } from '../data/robrunData.js';
+import { clearChannelSession } from './channelSessionStore.js';
 import { answerQuestion } from './knowledgeEngine.js';
 import {
   computePcmRms,
@@ -18,12 +19,14 @@ import {
   transcribeAudioWav,
 } from './sttService.js';
 import { DEFAULT_TTS_VOICE, synthesizeVoiceResource } from './ttsService.js';
+import { getWorkersForGuild } from './voicePool.js';
 import { extractWakewordCommand, isStopCommand } from './wakeword.js';
 import { COLORS, createBaseEmbed, truncate } from '../utils/embeds.js';
 
+// Strictly keyed by voiceChannelId so every voice channel has an isolated session
 const sessions = new Map();
-const MIN_PCM_BYTES = Math.floor(48000 * 4 * 0.45); // ~0.45s
-const MAX_PCM_BYTES = Math.floor(48000 * 4 * 14); // ~14s
+const MIN_PCM_BYTES = Math.floor(48000 * 4 * 0.45);
+const MAX_PCM_BYTES = Math.floor(48000 * 4 * 14);
 const FOLLOW_UP_WINDOW_MS = 12_000;
 const TRIGGER_COOLDOWN_MS = 2_500;
 
@@ -32,8 +35,12 @@ function getSessionVoice(session) {
   return settings.tts_voice || session.config.ttsVoice || DEFAULT_TTS_VOICE;
 }
 
+function getGuildSessions(guildId) {
+  return [...sessions.values()].filter((s) => s.guildId === guildId && !s.destroyed);
+}
+
 function enqueueSpeech(session, text, voiceName = null) {
-  if (!text) return;
+  if (!text || session.destroyed) return;
   const resolvedVoice = voiceName || getSessionVoice(session);
   session.ttsQueue.push({ text, voiceName: resolvedVoice });
   if (!session.speakingNow) {
@@ -64,7 +71,7 @@ async function drainTtsQueue(session) {
       setTimeout(done, 25_000).unref?.();
     });
   } catch (err) {
-    console.warn(`[voice:${session.guildId}] Errore TTS:`, err.message);
+    console.warn(`[voice:${session.voiceChannelId}] Errore TTS:`, err.message);
   } finally {
     if (!session.destroyed && session.ttsQueue.length > 0) {
       void drainTtsQueue(session);
@@ -74,8 +81,8 @@ async function drainTtsQueue(session) {
   }
 }
 
-export function stopSpeakingInGuild(guildId) {
-  const session = sessions.get(guildId);
+export function stopSpeakingInChannel(voiceChannelId) {
+  const session = sessions.get(voiceChannelId);
   if (!session) return false;
   session.ttsQueue.length = 0;
   session.speakingNow = false;
@@ -89,8 +96,6 @@ export function stopSpeakingInGuild(guildId) {
 
 async function processUserAudio(session, userId, pcmBuffer) {
   if (session.destroyed || pcmBuffer.length < MIN_PCM_BYTES) return;
-
-  // Noise gate: skip silence/background hum locally (0 STT cost)
   if (computePcmRms(pcmBuffer) < MIN_SPEECH_RMS) return;
 
   const provider = getActiveSttProvider(session.config);
@@ -110,11 +115,10 @@ async function processUserAudio(session, userId, pcmBuffer) {
     const wav = pcm48kStereoToWav16kMono(pcmBuffer);
     transcript = await transcribeAudioWav(wav, session.config);
   } catch (err) {
-    console.warn(`[voice:${session.guildId}] Errore STT:`, err.message);
+    console.warn(`[voice:${session.voiceChannelId}] Errore STT:`, err.message);
     return;
   }
 
-  // Filter Whisper silence hallucinations
   if (isNoiseTranscript(transcript)) return;
 
   const settings = session.db.getGuildSettings(session.guildId);
@@ -133,24 +137,19 @@ async function processUserAudio(session, userId, pcmBuffer) {
     return;
   }
 
-  // Barge-in / Stop command ("Napoletano stop/basta/zitto/silenzio")
   if (isStopCommand(query)) {
     session.followUpUntil.delete(userId);
-    stopSpeakingInGuild(session.guildId);
+    stopSpeakingInChannel(session.voiceChannelId);
     return;
   }
 
-  // Per-user cooldown to avoid crosstalk double-triggers
   const lastAt = session.lastHandledAt.get(userId) ?? 0;
   if (now - lastAt < TRIGGER_COOLDOWN_MS) return;
   session.lastHandledAt.set(userId, now);
 
-  // Wakeword spoken alone ("Napoletano!") -> quick ack & open 12s follow-up window
   if (!query || query.length < 3) {
     session.followUpUntil.set(userId, now + FOLLOW_UP_WINDOW_MS);
-    const ack = style.id === 'napoletano'
-      ? 'Dimmi uagliò.'
-      : 'Ti ascolto.';
+    const ack = style.id === 'napoletano' ? 'Dimmi uagliò.' : 'Ti ascolto.';
     enqueueSpeech(session, ack);
     return;
   }
@@ -163,6 +162,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
       db: session.db,
       config: session.config,
       guildId: session.guildId,
+      sessionKey: session.sessionKey,
     });
 
     enqueueSpeech(session, result.speechText);
@@ -170,11 +170,12 @@ async function processUserAudio(session, userId, pcmBuffer) {
     if (session.textChannel) {
       const color = result.confidence === 'alta' ? COLORS.success : (result.confidence === 'media' ? COLORS.war : COLORS.sos);
       const embed = createBaseEmbed(settings.style, color)
-        .setTitle(`🎙️ ${truncate(result.title, 200)}`)
+        .setTitle(`🎙️ [${truncate(session.voiceChannelName, 40)}] ${truncate(result.title, 160)}`)
         .setDescription(truncate(result.answerText, 3500))
         .addFields(
           { name: 'Domanda vocale', value: `<@${userId}>: "${truncate(query, 240)}"`, inline: false },
           { name: 'Affidabilità', value: result.confidenceLabel, inline: true },
+          { name: 'Sessione', value: `${session.workerTag} • \`${session.voiceChannelName}\``, inline: true },
         );
 
       if (result.sources?.length > 0) {
@@ -191,7 +192,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
       await session.textChannel.send({ embeds: [embed] }).catch(() => {});
     }
   } catch (err) {
-    console.error(`[voice:${session.guildId}] Errore risposta vocale:`, err);
+    console.error(`[voice:${session.voiceChannelId}] Errore risposta vocale:`, err);
     enqueueSpeech(session, 'Scusa, ho avuto un problema a recuperare questa informazione.');
   }
 }
@@ -217,7 +218,7 @@ function attachReceiverListener(session) {
     try {
       decoder = new prism.opus.Decoder({ rate: 48000, channels: 2, frameSize: 960 });
     } catch (err) {
-      console.error(`[voice:${session.guildId}] Errore decoder Opus:`, err.message);
+      console.error(`[voice:${session.voiceChannelId}] Errore decoder Opus:`, err.message);
       opusStream.destroy();
       session.activeUsers.delete(userId);
       return;
@@ -254,15 +255,62 @@ function attachReceiverListener(session) {
   });
 }
 
-export async function joinGuildVoice({ guild, voiceChannel, textChannel, db, config }) {
-  if (sessions.has(guild.id)) {
-    leaveGuildVoice(guild.id);
+export async function joinGuildVoice({
+  guildId,
+  voiceChannelId,
+  voiceChannelName,
+  textChannel,
+  db,
+  config,
+  moveIfBusy = false,
+}) {
+  // Already active in this exact voice channel -> reuse cleanly
+  const existing = sessions.get(voiceChannelId);
+  if (existing && !existing.destroyed) {
+    existing.textChannel = textChannel;
+    return {
+      alreadyActive: true,
+      channelName: existing.voiceChannelName,
+      workerTag: existing.workerTag,
+      workerId: existing.workerId,
+      sttProvider: getActiveSttProvider(config),
+      wakeword: config.voiceWakeword,
+      ttsVoice: getSessionVoice(existing),
+    };
   }
 
+  const availableWorkers = getWorkersForGuild(guildId);
+  if (availableWorkers.length === 0) {
+    throw new Error('Nessun bot worker disponibile in questo server Discord.');
+  }
+
+  const guildSessions = getGuildSessions(guildId);
+  const busyWorkerIds = new Set(guildSessions.map((s) => s.workerId));
+  let worker = availableWorkers.find((w) => !busyWorkerIds.has(w.id)) ?? null;
+
+  if (!worker) {
+    if (moveIfBusy && guildSessions.length > 0) {
+      const oldest = guildSessions.sort((a, b) => a.joinedAt - b.joinedAt)[0];
+      const freedWorkerId = oldest.workerId;
+      destroySession(oldest.voiceChannelId);
+      worker = availableWorkers.find((w) => w.id === freedWorkerId) ?? availableWorkers[0];
+    } else {
+      const busyList = guildSessions.map((s) => `**${s.voiceChannelName}** (${s.workerTag})`).join(', ');
+      throw new Error(
+        `Tutti i bot vocali disponibili (${availableWorkers.length}) sono già impegnati in: ${busyList}.\n` +
+        'Discord permette 1 canale vocale per account bot.\n' +
+        '• Per spostare il bot qui usa `/voce entra sposta:True`.\n' +
+        '• Per parlare in **più canali contemporaneamente** nello stesso server, aggiungi altri token bot gratuiti in `VOICE_WORKER_TOKENS` nel `.env` e invitali nel server.',
+      );
+    }
+  }
+
+  const workerGuild = worker.client.guilds.cache.get(guildId);
   const connection = joinVoiceChannel({
-    channelId: voiceChannel.id,
-    guildId: guild.id,
-    adapterCreator: guild.voiceAdapterCreator,
+    channelId: voiceChannelId,
+    guildId,
+    adapterCreator: workerGuild.voiceAdapterCreator,
+    group: worker.id,
     selfDeaf: false,
     selfMute: false,
   });
@@ -271,22 +319,25 @@ export async function joinGuildVoice({ guild, voiceChannel, textChannel, db, con
     await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
   } catch (err) {
     connection.destroy();
-    throw new Error(`Impossibile collegarsi al canale vocale: ${err.message}`);
+    throw new Error(`Impossibile collegarsi al canale vocale (${worker.client.user.tag}): ${err.message}`);
   }
 
   const player = createAudioPlayer();
   connection.subscribe(player);
 
   const session = {
-    guildId: guild.id,
-    guild,
-    voiceChannelId: voiceChannel.id,
-    voiceChannelName: voiceChannel.name,
+    voiceChannelId,
+    voiceChannelName,
+    guildId,
+    workerId: worker.id,
+    workerTag: worker.client.user.tag,
+    guild: workerGuild,
     textChannel,
     connection,
     player,
     db,
     config,
+    sessionKey: `voice:${voiceChannelId}`,
     activeUsers: new Set(),
     followUpUntil: new Map(),
     lastHandledAt: new Map(),
@@ -305,14 +356,14 @@ export async function joinGuildVoice({ guild, voiceChannel, textChannel, db, con
         entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
       ]);
     } catch {
-      leaveGuildVoice(guild.id);
+      destroySession(voiceChannelId);
     }
   });
 
-  sessions.set(guild.id, session);
+  sessions.set(voiceChannelId, session);
   attachReceiverListener(session);
 
-  const settings = db.getGuildSettings(guild.id);
+  const settings = db.getGuildSettings(guildId);
   const style = getStyle(settings.style);
   const greeting = style.id === 'napoletano'
     ? 'Eccomi uagliù! Dite Napoletano quando vi serve qualcosa.'
@@ -320,36 +371,18 @@ export async function joinGuildVoice({ guild, voiceChannel, textChannel, db, con
   enqueueSpeech(session, greeting);
 
   return {
-    channelName: voiceChannel.name,
+    alreadyActive: false,
+    channelName: voiceChannelName,
+    workerTag: session.workerTag,
+    workerId: session.workerId,
     sttProvider: getActiveSttProvider(config),
     wakeword: config.voiceWakeword,
     ttsVoice: getSessionVoice(session),
   };
 }
 
-export function speakInGuild(guildId, text, voiceName = null) {
-  const session = sessions.get(guildId);
-  if (!session || session.destroyed) return false;
-  enqueueSpeech(session, text, voiceName);
-  return true;
-}
-
-export function getVoiceStatus(guildId) {
-  const session = sessions.get(guildId);
-  if (!session || session.destroyed) return null;
-  return {
-    channelId: session.voiceChannelId,
-    channelName: session.voiceChannelName,
-    sttProvider: getActiveSttProvider(session.config),
-    wakeword: session.config.voiceWakeword,
-    ttsVoice: getSessionVoice(session),
-    joinedAt: session.joinedAt,
-    lastActivity: session.lastActivity,
-  };
-}
-
-export function leaveGuildVoice(guildId) {
-  const session = sessions.get(guildId);
+function destroySession(voiceChannelId) {
+  const session = sessions.get(voiceChannelId);
   if (!session) return false;
   session.destroyed = true;
   session.ttsQueue.length = 0;
@@ -359,12 +392,63 @@ export function leaveGuildVoice(guildId) {
   } catch {
     // Already destroyed
   }
-  sessions.delete(guildId);
+  sessions.delete(voiceChannelId);
+  clearChannelSession(session.sessionKey);
   return true;
 }
 
+export function leaveVoiceChannel({ guildId, voiceChannelId = null }) {
+  if (voiceChannelId && sessions.has(voiceChannelId)) {
+    const target = sessions.get(voiceChannelId);
+    if (target.guildId === guildId) {
+      destroySession(voiceChannelId);
+      return { ok: true, channelName: target.voiceChannelName };
+    }
+  }
+
+  const guildSessions = getGuildSessions(guildId);
+  if (guildSessions.length === 0) {
+    return { ok: false, reason: 'none' };
+  }
+  if (guildSessions.length === 1 && !voiceChannelId) {
+    const sole = guildSessions[0];
+    destroySession(sole.voiceChannelId);
+    return { ok: true, channelName: sole.voiceChannelName };
+  }
+  return { ok: false, reason: 'multiple', sessions: guildSessions.map((s) => s.voiceChannelName) };
+}
+
+export function speakInChannel({ guildId, voiceChannelId = null, text, voiceName = null }) {
+  let target = voiceChannelId ? sessions.get(voiceChannelId) : null;
+  if (!target || target.guildId !== guildId || target.destroyed) {
+    const guildSessions = getGuildSessions(guildId);
+    target = guildSessions.length === 1 ? guildSessions[0] : null;
+  }
+  if (!target || target.destroyed) return false;
+  enqueueSpeech(target, text, voiceName);
+  return true;
+}
+
+export function getGuildVoiceStatuses(guildId) {
+  const totalWorkers = getWorkersForGuild(guildId).length;
+  const guildSessions = getGuildSessions(guildId).map((s) => ({
+    channelId: s.voiceChannelId,
+    channelName: s.voiceChannelName,
+    workerId: s.workerId,
+    workerTag: s.workerTag,
+    ttsVoice: getSessionVoice(s),
+    joinedAt: s.joinedAt,
+    lastActivity: s.lastActivity,
+  }));
+  return {
+    sessions: guildSessions,
+    totalWorkers,
+    freeWorkers: Math.max(0, totalWorkers - guildSessions.length),
+  };
+}
+
 export function disconnectAllVoice() {
-  for (const guildId of [...sessions.keys()]) {
-    leaveGuildVoice(guildId);
+  for (const voiceChannelId of [...sessions.keys()]) {
+    destroySession(voiceChannelId);
   }
 }

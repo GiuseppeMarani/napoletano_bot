@@ -4,6 +4,7 @@ import { commandsByName } from './commands/index.js';
 import { createDatabase } from './db/database.js';
 import { handleButtonInteraction } from './interactions/buttons.js';
 import { startScheduler } from './services/scheduler.js';
+import { destroyVoicePool, initVoicePool } from './services/voicePool.js';
 import { disconnectAllVoice } from './services/voiceService.js';
 
 if (!config.discordToken) {
@@ -19,8 +20,10 @@ const client = new Client({
 
 let stopScheduler = null;
 
-client.once(Events.ClientReady, (readyClient) => {
+client.once(Events.ClientReady, async (readyClient) => {
   console.log(`✅ Bot NAPL online come ${readyClient.user.tag} su ${readyClient.guilds.cache.size} server.`);
+  const workers = await initVoicePool(readyClient, config.voiceWorkerTokens);
+  console.log(`🎙️ Voice pool pronto: ${workers.length} bot worker disponibili per canali vocali simultanei.`);
   stopScheduler = startScheduler(client, db, config);
 });
 
@@ -79,6 +82,7 @@ async function shutdown(signal) {
   try {
     stopScheduler?.();
     disconnectAllVoice();
+    await destroyVoicePool();
     await client.destroy();
     db.close();
   } catch (err) {

@@ -416,14 +416,15 @@ function buildSystemPrompt(styleName) {
   ].join(' ');
 }
 
-async function synthesizeWithLlm(query, crossRef, styleName, config) {
+async function synthesizeWithLlm(query, crossRef, styleName, config, recentContext = '') {
   if (crossRef.sources.length === 0) return null;
 
   const systemPrompt = buildSystemPrompt(styleName);
   const sourcesBlock = crossRef.sources
     .map((s, i) => `[${i + 1} ${s.domain}] ${s.title}: ${s.snippet}`)
     .join('\n');
-  const userMessage = `DOMANDA: ${query}\nFONTI:\n${sourcesBlock}`;
+  const contextLine = recentContext ? `CONTESTO CANALE RECENTE:\n${recentContext}\n` : '';
+  const userMessage = `${contextLine}DOMANDA: ${query}\nFONTI:\n${sourcesBlock}`;
 
   try {
     if (config.groqApiKey) {
@@ -497,7 +498,7 @@ async function synthesizeWithLlm(query, crossRef, styleName, config) {
   return null;
 }
 
-export async function researchRobRunTopic(query, { config, styleName = 'napoletano' }) {
+export async function researchRobRunTopic(query, { config, styleName = 'napoletano', recentContext = '' }) {
   const tokens = tokenizeQuery(query);
   if (tokens.length === 0) {
     return crossReferenceFindings(query, []);
@@ -515,7 +516,7 @@ export async function researchRobRunTopic(query, { config, styleName = 'napoleta
     .map((r) => r.value);
 
   const crossRef = crossReferenceFindings(query, findings);
-  const llmSummary = await synthesizeWithLlm(query, crossRef, styleName, config);
+  const llmSummary = await synthesizeWithLlm(query, crossRef, styleName, config, recentContext);
 
   return {
     ...crossRef,

@@ -22,6 +22,7 @@ export async function execute(interaction, { db, config }) {
     db,
     config,
     guildId: interaction.guildId,
+    sessionKey: `text:${interaction.channelId}`,
   });
 
   const color = result.confidence === 'alta'
