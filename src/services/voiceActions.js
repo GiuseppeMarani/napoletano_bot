@@ -19,6 +19,49 @@ import { renderTacticalMapPng } from './tacticalMapService.js';
 import { resolveTargetLanguage, translateText } from './translateService.js';
 import { buildSosMessagePayload } from '../utils/embeds.js';
 
+const CLAN_LEADER_REGEX = /\b(?:davide|juky)\b/i;
+const INFINITIVE_START_REGEX = /^(?:[a-zàèéìòù]{2,}(?:are|ere|ire|arsi|ersi|irsi))\b/i;
+const NON_INFINITIVE_ARE_REGEX = /^(?:mare|cuore|padre|madre|altare|militare|cellulare|particolare|regolare|popolare|nucleare|solare|lunare|polare|miliardare|biliare)\b/i;
+
+export function isClanLeader(member, { db = null, guildId = null } = {}) {
+  const candidates = [
+    member?.displayName,
+    member?.user?.globalName,
+    member?.user?.username,
+  ].filter(Boolean);
+
+  if (db && guildId && member?.id) {
+    const clanRow = db.getMember?.(guildId, member.id);
+    if (clanRow?.ign) candidates.push(clanRow.ign);
+  }
+  return candidates.some((c) => CLAN_LEADER_REGEX.test(String(c)));
+}
+
+export function formatSpeakerLabel(member, { db = null, guildId = null } = {}) {
+  const name = member?.displayName || member?.user?.globalName || member?.user?.username || 'Qualcuno';
+  return isClanLeader(member, { db, guildId }) ? `Il capo del clan ${name}` : name;
+}
+
+export function formatAnnouncementSpeech(member, rawMessage, { connector = null, db = null, guildId = null } = {}) {
+  const cleanMsg = String(rawMessage ?? '').trim().replace(/[.!?]+$/g, '');
+  const speaker = formatSpeakerLabel(member, { db, guildId });
+  if (!cleanMsg) return `${speaker} vi sta chiamando`;
+
+  const isInfinitive =
+    connector === 'di' ||
+    (INFINITIVE_START_REGEX.test(cleanMsg) && !NON_INFINITIVE_ARE_REGEX.test(cleanMsg));
+
+  if (isInfinitive) {
+    return `${speaker} dice di ${cleanMsg}.`;
+  }
+  if (connector === 'che') {
+    const transformed = transformMessageForRecipient(cleanMsg);
+    return `${speaker} dice che ${transformed}.`;
+  }
+  const transformed = transformMessageForRecipient(cleanMsg);
+  return `${speaker} dice che ${transformed}.`;
+}
+
 function cleanTarget(raw) {
   return String(raw ?? '')
     .replace(/^(?:il|la|lo|l'|utente|player|persona|membro)\s+/i, '')
@@ -174,7 +217,8 @@ export function normalizeVoiceCommand(rawQuery) {
     .replace(/\bdisopra\b/gi, 'di sopra')
     .replace(/\bsottocanale\b/gi, 'sotto canale')
     .replace(/\bcanalesotto\b/gi, 'canale sotto')
-    .replace(/\bcanalesopra\b/gi, 'canale sopra');
+    .replace(/\bcanalesopra\b/gi, 'canale sopra')
+    .replace(/\ba\s+gli\s+altri\b/gi, 'agli altri');
 
   // Strip leading politeness / discourse openers iteratively
   for (let i = 0; i < 3; i++) {
@@ -451,6 +495,16 @@ export function parseVoiceAction(rawQuery) {
     if (messageText && (dest.channelName || dest.direction)) {
       return { type: 'deliver_channel_message', ...dest, messageText };
     }
+  }
+
+  // E. Broadcast across OTHER active voice channels ("dici agli altri di venire a casa")
+  const bcOthers = q.match(/^(?:avvisa|avverti|comunica|dici|di['’]?|d[iì]|digli|riferisci|fai\s+sapere|annuncia|broadcast|fai\s+un\s+(?:avviso|annuncio)|manda\s+un\s+(?:avviso|annuncio))\s+(?:(?:a|ad|agli|negli|nelle|in|su)\s+)?(?:gli\s+altri(?:\s+(?:canali(?:\s+vocali)?|ragazzi|giocatori|membri))?|altri(?:\s+(?:canali(?:\s+vocali)?|ragazzi|giocatori|membri))?|le\s+altre\s+(?:vocali|stanze)|altre\s+(?:vocali|stanze)|l['’]altro\s+canale|l['’]altra\s+(?:vocale|stanza))(?:\s+(che|di|:))?\s+(.+)$/i);
+  if (bcOthers) {
+    return {
+      type: 'broadcast_voice',
+      messageText: bcOthers[2].trim(),
+      othersOnly: true,
+    };
   }
 
   // E. Broadcast across all active voice channels
@@ -899,13 +953,39 @@ export async function executeVoiceAction(
     };
   }
 
-  // E. Broadcast across all active voice channels
+  // E. Broadcast across all (or only OTHER) active voice channels
   if (action.type === 'broadcast_voice') {
-    const sender = callerMember?.displayName || 'Qualcuno';
-    const text = `Annuncio da ${sender}: ${action.messageText}`;
-    const count = typeof broadcastVoiceFn === 'function'
+    const text = formatAnnouncementSpeech(callerMember, action.messageText, { db, guildId: guild.id });
+    let count = typeof broadcastVoiceFn === 'function'
       ? broadcastVoiceFn({ guildId: guild.id, text, excludeChannelId: currentVoiceChannelId, forceVoice: true, effect: 'radio' })
       : 0;
+
+    // Fallback: if no bot worker was already sitting in other occupied voice channels, visit them!
+    if (count === 0 && typeof deliverVoiceMessageFn === 'function' && guild.channels?.cache) {
+      const otherOccupied = [...guild.channels.cache.values()]
+        .filter((ch) => (
+          ch.type === ChannelType.GuildVoice &&
+          ch.id !== currentVoiceChannelId &&
+          ch.members?.some?.((m) => !m.user?.bot)
+        ))
+        .slice(0, 3);
+      for (const ch of otherOccupied) {
+        try {
+          await deliverVoiceMessageFn({
+            guildId: guild.id,
+            targetVoiceChannelId: ch.id,
+            targetVoiceChannelName: ch.name,
+            text,
+            db,
+            config,
+          });
+          count += 1;
+        } catch {
+          // continue trying remaining occupied channels
+        }
+      }
+    }
+
     if (count > 0) {
       return {
         ok: true,
@@ -913,13 +993,20 @@ export async function executeVoiceAction(
         message: count === 1
           ? 'Fatto! Ho avvisato l\'altro canale vocale.'
           : `Fatto! Ho trasmesso l'avviso in altri ${count} canali vocali.`,
-        embedDescription: `📢 **Avviso trasmesso (${count} canali):** ${action.messageText}`,
+        embedDescription: `📢 **Avviso trasmesso (${count} canali):** ${text}`,
+      };
+    }
+    if (action.othersOnly) {
+      return {
+        ok: true,
+        title: 'Nessun altro canale attivo',
+        message: 'Non ci sono persone in altri canali vocali in questo momento.',
       };
     }
     return {
       ok: true,
       title: 'Avviso vocale',
-      message: `Attenzione ragazzi, avviso da ${sender}: ${action.messageText}`,
+      message: `Attenzione ragazzi! ${text}`,
       forceVoice: true,
       effect: 'radio',
     };
@@ -1488,9 +1575,7 @@ export async function executeVoiceAction(
       };
     }
 
-    const senderName = callerMember?.displayName || 'Qualcuno';
-    const transformed = transformMessageForRecipient(action.messageText);
-    const spokenText = `Avviso da ${senderName}: ${transformed}.`;
+    const spokenText = formatAnnouncementSpeech(callerMember, action.messageText, { db, guildId: guild.id });
 
     try {
       await deliverVoiceMessageFn({
@@ -1507,7 +1592,7 @@ export async function executeVoiceAction(
         message: replyInNeapolitan
           ? `Fatt'! Aggio avvisato 'e guagliune in ${destChannel.name}.`
           : `Fatto! Ho riferito il messaggio in ${destChannel.name}.`,
-        embedDescription: `📢 **In ${destChannel.name}** (da ${senderName}): ${action.messageText}`,
+        embedDescription: `📢 **In ${destChannel.name}:** ${spokenText}`,
       };
     } catch (err) {
       return {
@@ -1528,9 +1613,7 @@ export async function executeVoiceAction(
         ? findRelativeVoiceChannel(guild, currentVoiceChannelId, fallbackDest.direction)
         : (fallbackDest.channelName ? findBestVoiceChannel(guild, fallbackDest.channelName) : null);
       if (destChannel) {
-        const senderName = callerMember?.displayName || 'Qualcuno';
-        const transformed = transformMessageForRecipient(action.messageText);
-        const spokenText = `Avviso da ${senderName}: ${transformed}.`;
+        const spokenText = formatAnnouncementSpeech(callerMember, action.messageText, { db, guildId: guild.id });
         try {
           await deliverVoiceMessageFn({
             guildId: guild.id,
@@ -1546,7 +1629,7 @@ export async function executeVoiceAction(
             message: replyInNeapolitan
               ? `Fatt'! Aggio avvisato 'e guagliune in ${destChannel.name}.`
               : `Fatto! Ho riferito il messaggio in ${destChannel.name}.`,
-            embedDescription: `📢 **In ${destChannel.name}** (da ${senderName}): ${action.messageText}`,
+            embedDescription: `📢 **In ${destChannel.name}:** ${spokenText}`,
           };
         } catch (err) {
           return {
@@ -1563,8 +1646,8 @@ export async function executeVoiceAction(
     }
 
     const transformed = transformMessageForRecipient(action.messageText);
-    const senderName = callerMember?.displayName || 'Qualcuno';
-    const spokenText = `${senderName} ha detto che ${transformed}, ${target.displayName}.`;
+    const speakerLabel = formatSpeakerLabel(callerMember, { db, guildId: guild.id });
+    const spokenText = `${speakerLabel} ha detto che ${transformed}, ${target.displayName}.`;
 
     try {
       await deliverVoiceMessageFn({

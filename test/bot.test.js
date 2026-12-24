@@ -11,7 +11,7 @@ import { clearChannelSession, getChannelContext, recordChannelTurn } from '../sr
 import { countHumanMembers, shouldAutoJoinChannel } from '../src/services/voiceAutoManager.js';
 import { FIRST_TIME_GREETINGS, pickJoinGreeting, RECENT_GREET_COOLDOWN_MS, RETURNING_GREETINGS } from '../src/services/voiceGreetings.js';
 import { findBestMember, findBestVoiceChannel, findRelativeVoiceChannel, scoreFuzzyMatch } from '../src/services/discordFuzzy.js';
-import { executeVoiceAction, getVoiceActionRetryHint, normalizeVoiceCommand, parseVoiceAction, looksLikeVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
+import { executeVoiceAction, formatAnnouncementSpeech, getVoiceActionRetryHint, isClanLeader, normalizeVoiceCommand, parseVoiceAction, looksLikeVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
 import { parseWorkerTokens } from '../src/config.js';
 import { ChannelType } from 'discord.js';
 import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, extractTrailingQuestion, formatStepsForSpeech, isAllowedLanguageUrl, stripHtml, verifyKefirRobRunSource } from '../src/services/researchService.js';
@@ -1356,6 +1356,83 @@ test('broadcast and channel-targeted voice announcements', async () => {
   assert.equal(broadcasts[0].excludeChannelId, 'v1');
   assert.equal(broadcasts[0].forceVoice, true);
   assert.equal(broadcasts[0].effect, 'radio');
+
+  // 5. "dici a gli altri di venire a casa" + clan leader attribution (Davide & Juky)
+  assert.equal(normalizeVoiceCommand('dici a gli altri di venire a casa'), 'dici agli altri di venire a casa');
+  assert.deepEqual(parseVoiceAction('dici a gli altri di venire a casa'), {
+    type: 'broadcast_voice',
+    messageText: 'venire a casa',
+    othersOnly: true,
+  });
+  assert.deepEqual(parseVoiceAction('avvisa gli altri canali di tornare a casa'), {
+    type: 'broadcast_voice',
+    messageText: 'tornare a casa',
+    othersOnly: true,
+  });
+  assert.equal(isClanLeader({ displayName: 'Juky' }), true);
+  assert.equal(isClanLeader({ displayName: 'Davide' }), true);
+  assert.equal(isClanLeader({ displayName: 'Marco' }), false);
+  assert.equal(formatAnnouncementSpeech({ displayName: 'Juky' }, 'venire a casa'), 'Il capo del clan Juky dice di venire a casa.');
+  assert.equal(formatAnnouncementSpeech({ displayName: 'Davide' }, 'tornare a casa'), 'Il capo del clan Davide dice di tornare a casa.');
+  assert.equal(formatAnnouncementSpeech({ displayName: 'Marco' }, 'venire a casa'), 'Marco dice di venire a casa.');
+  assert.equal(formatAnnouncementSpeech({ displayName: 'Davide' }, 'tra 5 minuti partiamo'), 'Il capo del clan Davide dice che tra 5 minuti partiamo.');
+
+  assert.deepEqual(
+    validateRoutedAction({ type: 'deliver_message', targetName: 'gli altri', messageText: 'venire a casa' }),
+    { type: 'broadcast_voice', messageText: 'venire a casa', othersOnly: true },
+  );
+
+  // executeVoiceAction with othersOnly excludes caller's channel and names the clan leader
+  const leaderBroadcasts = [];
+  await executeVoiceAction(
+    { type: 'broadcast_voice', messageText: 'venire a casa', othersOnly: true },
+    {
+      guild: mockGuild,
+      callerMember: { id: 'u1', displayName: 'Juky' },
+      currentVoiceChannelId: 'v1',
+      db: mockDb,
+      config: {},
+      broadcastVoiceFn: (p) => {
+        leaderBroadcasts.push(p);
+        return 1;
+      },
+    },
+  );
+  assert.equal(leaderBroadcasts[0].excludeChannelId, 'v1');
+  assert.equal(leaderBroadcasts[0].text, 'Il capo del clan Juky dice di venire a casa.');
+
+  const memberBroadcasts = [];
+  await executeVoiceAction(
+    { type: 'broadcast_voice', messageText: 'venire a casa', othersOnly: true },
+    {
+      guild: mockGuild,
+      callerMember: { id: 'u2', displayName: 'Marco' },
+      currentVoiceChannelId: 'v1',
+      db: mockDb,
+      config: {},
+      broadcastVoiceFn: (p) => {
+        memberBroadcasts.push(p);
+        return 1;
+      },
+    },
+  );
+  assert.equal(memberBroadcasts[0].text, 'Marco dice di venire a casa.');
+
+  // othersOnly with 0 other active/occupied channels does NOT speak back into caller's channel
+  const emptyOthers = await executeVoiceAction(
+    { type: 'broadcast_voice', messageText: 'venire a casa', othersOnly: true },
+    {
+      guild: mockGuild,
+      callerMember: { id: 'u3', displayName: 'Davide' },
+      currentVoiceChannelId: 'v1',
+      db: mockDb,
+      config: {},
+      broadcastVoiceFn: () => 0,
+    },
+  );
+  assert.equal(emptyOthers.ok, true);
+  assert.equal(emptyOthers.forceVoice, undefined);
+  assert.match(emptyOthers.message, /altri canali vocali/i);
 });
 
 test('commands: all 15 slash commands are valid and satisfy Discord limits', () => {

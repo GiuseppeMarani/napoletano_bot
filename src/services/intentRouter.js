@@ -1,6 +1,6 @@
 import { normalizeVoiceCommand, parseChannelDest } from './voiceActions.js';
 
-const ACTION_SIGNAL_REGEX = /\b(?:spost\w*|porta\w*|raggiung\w*|metti\w*|togli\w*|leva\w*|dai|assegna\w*|ruol[oi]|canal[ei]|stanz[ae]|vocale|privato|dm|scrivi\w*|manda\w*|avvis\w*|annunci\w*|ragazzi|tutti|dici|digli|dirgli|dille|dirle|di['’]?\s+a\w*|d[iì]\s+a\w*|riferi\w*|comunic\w*|fai\s+sapere|far\s+sapere|vai\s+in|entra\s+in|vai\s+a\s+dire|broadcast|chiedi\w*|chiudi\w*|blocca\w*|apri\w*|riapri\w*|sblocca\w*|stealth|silenzio|zitto|muto|parla\w*|voce|lento|veloce|rallent\w*|acceler\w*|traduci\w*|inglese|spagnolo|francese|tedesco|russo|portoghese|magazzino|scorte|sbloccato|lenny|ricordati|ricordami|timer|sorteggia\w*|scegli\w*|estrai\w*|testa\s+o\s+croce|dado|tira\w*|lancia\w*|quiz|classifica|domanda|perso|riassumi\w*|briefing|verbale|registra\w*|ferma\w*|termina\w*|avvia\w*|inizia\w*|avvistato|avvistati|nemici|debrief|lezione|errore|arbitro|decidi|litig\w*|imita\w*|come\s+farebbe|perla|tormentone|mappa|pin|segna\w*|mostra\w*|sos|allarme|succede|stanno\s+facendo|sotto|sopra|raduna\w*|riunisci\w*|stuta|appiccia|abbasc|ncopp|ngopp|dicc\w*|ricc\w*|miett\w*|famm\w*|messaggio|chat|base|clan|quanti|quante|chi\s+ha|chi\s+fa|id|codice|numero|invit\w*|cifr\w*|detta\w*|leggi\w*|ripeti\w*)\b/i;
+const ACTION_SIGNAL_REGEX = /\b(?:spost\w*|porta\w*|raggiung\w*|metti\w*|togli\w*|leva\w*|dai|assegna\w*|ruol[oi]|canal[ei]|stanz[ae]|vocale|privato|dm|scrivi\w*|manda\w*|avvis\w*|annunci\w*|ragazzi|tutti|gli\s+altri|agli\s+altri|a\s+gli\s+altri|altri\s+canali|altre\s+vocali|dici|digli|dirgli|dille|dirle|di['’]?\s+a\w*|d[iì]\s+a\w*|riferi\w*|comunic\w*|fai\s+sapere|far\s+sapere|vai\s+in|entra\s+in|vai\s+a\s+dire|broadcast|chiedi\w*|chiudi\w*|blocca\w*|apri\w*|riapri\w*|sblocca\w*|stealth|silenzio|zitto|muto|parla\w*|voce|lento|veloce|rallent\w*|acceler\w*|traduci\w*|inglese|spagnolo|francese|tedesco|russo|portoghese|magazzino|scorte|sbloccato|lenny|ricordati|ricordami|timer|sorteggia\w*|scegli\w*|estrai\w*|testa\s+o\s+croce|dado|tira\w*|lancia\w*|quiz|classifica|domanda|perso|riassumi\w*|briefing|verbale|registra\w*|ferma\w*|termina\w*|avvia\w*|inizia\w*|avvistato|avvistati|nemici|debrief|lezione|errore|arbitro|decidi|litig\w*|imita\w*|come\s+farebbe|perla|tormentone|mappa|pin|segna\w*|mostra\w*|sos|allarme|succede|stanno\s+facendo|sotto|sopra|raduna\w*|riunisci\w*|stuta|appiccia|abbasc|ncopp|ngopp|dicc\w*|ricc\w*|miett\w*|famm\w*|messaggio|chat|base|clan|quanti|quante|chi\s+ha|chi\s+fa|id|codice|numero|invit\w*|cifr\w*|detta\w*|leggi\w*|ripeti\w*)\b/i;
 
 const ALLOWED_ACTION_TYPES = new Set([
   'stealth_toggle',
@@ -180,6 +180,9 @@ export function validateRoutedAction(obj) {
       const targetName = String(obj.targetName ?? '').trim();
       const messageText = String(obj.messageText ?? '').trim();
       if (!targetName || !messageText) return null;
+      if (/^(?:(?:a\s+)?gli\s+altri(?:\s+(?:canali|ragazzi))?|altri(?:\s+(?:canali|ragazzi))?|le\s+altre\s+(?:vocali|stanze)|altre\s+(?:vocali|stanze)|l['’]altro\s+canale)$/i.test(targetName)) {
+        return { type: 'broadcast_voice', messageText, othersOnly: true };
+      }
       if (/^(?:tutti|tutti\s+quanti|tutti\s+i\s+canali|tutti\s+i\s+ragazzi|tutto\s+il\s+clan)$/i.test(targetName)) {
         return { type: 'broadcast_voice', messageText };
       }
@@ -195,8 +198,13 @@ export function validateRoutedAction(obj) {
       }
       return { type, targetName, messageText };
     }
-    case 'broadcast_voice':
-      return obj.messageText ? { type, messageText: String(obj.messageText).trim() } : null;
+    case 'broadcast_voice': {
+      const messageText = String(obj.messageText ?? '').trim();
+      if (!messageText) return null;
+      return obj.othersOnly === true
+        ? { type, messageText, othersOnly: true }
+        : { type, messageText };
+    }
     case 'voice_sos':
       return obj.districtRaw
         ? { type, districtRaw: String(obj.districtRaw).trim(), plot: obj.plot ? String(obj.plot).trim() : null }
@@ -330,7 +338,7 @@ const ROUTER_SYSTEM_PROMPT = [
   '- Per "sotto/di sotto/stanza sotto/canale sotto/prossimo" usa SEMPRE move_relative con direction:"below" (e "sopra/precedente" -> direction:"above"), MAI move_to_channel.',
   '- Se chi parla si riferisce a sé stesso ("spostami", "mi sposti", "portami", "da me", "qui"), usa targetName:"__self__" o anchorName:"__self__".',
   '- Per leggere o dettare l\'ultimo ID / codice invito da 8 cifre dalla chat usa SEMPRE read_game_id.',
-  '- "fai un avviso / manda un avviso / dici a tutti che ..." -> broadcast_voice.',
+  '- "fai un avviso / manda un avviso / dici a tutti che ..." -> broadcast_voice; "dici agli altri / avvisa gli altri canali di/che ..." -> broadcast_voice con "othersOnly":true.',
   '- "dici ai ragazzi della vocale 3 che ... / vai in vocale 2 e digli che ... / avvisa il canale sotto che ..." -> deliver_channel_message.',
   '- "dici a Marco che ..." -> deliver_message.',
   'Azioni consentite (usa solo le chiavi indicate):',
@@ -343,7 +351,7 @@ const ROUTER_SYSTEM_PROMPT = [
   '{"type":"send_dm","targetName":"nome","messageText":"testo"}',
   '{"type":"deliver_channel_message","channelName":"nome canale o null","direction":"above|below|null","messageText":"testo"}',
   '{"type":"deliver_message","targetName":"nome","messageText":"testo"}',
-  '{"type":"broadcast_voice","messageText":"testo"}',
+  '{"type":"broadcast_voice","messageText":"testo","othersOnly":false}',
   '{"type":"voice_sos","districtRaw":"distretto","plot":"plot o null"}',
   '{"type":"intercom_ask","direction":"above|below|null","targetName":"canale o null","questionText":"domanda"}',
   '{"type":"stealth_toggle","enabled":true}',
