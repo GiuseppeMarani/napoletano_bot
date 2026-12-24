@@ -21,7 +21,7 @@ import {
 import { DEFAULT_TTS_VOICE, synthesizeVoiceResource } from './ttsService.js';
 import { executeVoiceAction, parseVoiceAction } from './voiceActions.js';
 import { pickJoinGreeting } from './voiceGreetings.js';
-import { getWorkersForGuild } from './voicePool.js';
+import { getPrimaryGuild, getWorkersForGuild } from './voicePool.js';
 import { extractWakewordCommand, isAffirmativeReply, isNegativeReply, isStopCommand } from './wakeword.js';
 import { COLORS, createBaseEmbed, truncate } from '../utils/embeds.js';
 
@@ -217,11 +217,13 @@ async function processUserAudio(session, userId, pcmBuffer) {
     session.pendingFollowUp.delete(userId);
     console.log(`[voice:${session.voiceChannelName}] 🛠️ Azione vocale: ${voiceAction.type}`, voiceAction);
     try {
+      // Always execute Discord actions (move/roles) via the primary bot so only Napoletano base needs extra permissions
+      const actionGuild = getPrimaryGuild(session.guildId) ?? session.guild;
       const callerMember =
-        session.guild.members.cache.get(userId) ??
-        await session.guild.members.fetch(userId);
+        actionGuild.members.cache.get(userId) ??
+        await actionGuild.members.fetch(userId);
       const outcome = await executeVoiceAction(voiceAction, {
-        guild: session.guild,
+        guild: actionGuild,
         callerMember,
         currentVoiceChannelId: session.voiceChannelId,
         db: session.db,

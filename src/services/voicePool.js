@@ -67,6 +67,11 @@ export function getWorkersForGuild(guildId) {
   return workers.filter((w) => w.client?.isReady?.() && w.client.guilds.cache.has(guildId));
 }
 
+export function getPrimaryGuild(guildId) {
+  const primary = workers.find((w) => w.isPrimary);
+  return primary?.client?.guilds?.cache?.get(guildId) ?? null;
+}
+
 export async function destroyVoicePool() {
   const secondary = workers.filter((w) => !w.isPrimary);
   workers.length = 0;
