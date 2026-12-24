@@ -4,6 +4,7 @@ import { commandsByName } from './commands/index.js';
 import { createDatabase } from './db/database.js';
 import { handleButtonInteraction } from './interactions/buttons.js';
 import { startScheduler } from './services/scheduler.js';
+import { initAutoVoiceManager } from './services/voiceAutoManager.js';
 import { destroyVoicePool, initVoicePool } from './services/voicePool.js';
 import { disconnectAllVoice } from './services/voiceService.js';
 
@@ -19,11 +20,14 @@ const client = new Client({
 });
 
 let stopScheduler = null;
+let autoVoiceManager = null;
 
 client.once(Events.ClientReady, async (readyClient) => {
   console.log(`✅ Bot NAPL online come ${readyClient.user.tag} su ${readyClient.guilds.cache.size} server.`);
   const workers = await initVoicePool(readyClient, config.voiceWorkerTokens);
   console.log(`🎙️ Voice pool pronto: ${workers.length} bot worker disponibili per canali vocali simultanei.`);
+  autoVoiceManager = initAutoVoiceManager(readyClient, db, config);
+  autoVoiceManager.sweepOccupiedChannels();
   stopScheduler = startScheduler(client, db, config);
 });
 
@@ -81,6 +85,7 @@ async function shutdown(signal) {
   console.log(`\n🛑 Ricevuto ${signal}, arresto ordinato in corso...`);
   try {
     stopScheduler?.();
+    autoVoiceManager?.stop();
     disconnectAllVoice();
     await destroyVoicePool();
     await client.destroy();

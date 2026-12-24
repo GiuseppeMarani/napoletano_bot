@@ -8,7 +8,9 @@ import { extractWakewordCommand, isStopCommand } from '../src/services/wakeword.
 import { computePcmRms, getActiveSttProvider, isNoiseTranscript, MIN_SPEECH_RMS, pcm48kStereoToFloat32_16kMono, pcm48kStereoToWav16kMono } from '../src/services/sttService.js';
 import { DEFAULT_TTS_VOICE, ITALIAN_VOICES, splitTtsChunks } from '../src/services/ttsService.js';
 import { clearChannelSession, getChannelContext, recordChannelTurn } from '../src/services/channelSessionStore.js';
+import { countHumanMembers, shouldAutoJoinChannel } from '../src/services/voiceAutoManager.js';
 import { parseWorkerTokens } from '../src/config.js';
+import { ChannelType } from 'discord.js';
 import { crossReferenceFindings, extractSitemapUrls, stripHtml } from '../src/services/researchService.js';
 import { matchLocalKnowledge } from '../src/services/knowledgeEngine.js';
 import { createDatabase } from '../src/db/database.js';
@@ -269,6 +271,7 @@ test('database: full SQLite CRUD lifecycle in memory', () => {
     assert.equal(defaults.style, 'napoletano');
     assert.equal(defaults.region, 'EU');
     assert.equal(defaults.tts_voice, DEFAULT_TTS_VOICE);
+    assert.equal(defaults.auto_voice, 1);
 
     const updated = db.upsertGuildSettings('g1', {
       style: 'serio',
@@ -277,10 +280,12 @@ test('database: full SQLite CRUD lifecycle in memory', () => {
       wipe_hour_utc: 17,
       alerts_channel_id: 'ch1',
       tts_voice: 'it-IT-DiegoNeural',
+      auto_voice: 0,
     });
     assert.equal(updated.style, 'serio');
     assert.equal(updated.server_name, 'EU-07');
     assert.equal(updated.tts_voice, 'it-IT-DiegoNeural');
+    assert.equal(updated.auto_voice, 0);
     assert.equal(db.listConfiguredGuilds().length, 1);
 
     db.upsertMember({ guildId: 'g1', userId: 'u1', ign: 'Gennaro', rank: 'Leader', jailYears: 120, district: 'Highlands' });
@@ -358,6 +363,36 @@ test('channelSessionStore and parseWorkerTokens keep sessions isolated per chann
     ['tok2', 'tok3'],
   );
   assert.deepEqual(parseWorkerTokens('', 'primary'), []);
+});
+
+test('voiceAutoManager: joins with >=1 human up to 4 channels, skips AFK/bots/Stage/overflow', () => {
+  const mkChannel = (id, members, type = ChannelType.GuildVoice) => ({
+    id,
+    type,
+    members: new Map(members.map((isBot, idx) => [`u${idx}`, { user: { bot: isBot } }])),
+  });
+
+  const oneHuman = mkChannel('c1', [false]);
+  const oneBotOnly = mkChannel('c2', [true]);
+  const stage = mkChannel('c3', [false], ChannelType.GuildStageVoice);
+  const afk = mkChannel('afk', [false]);
+
+  assert.equal(countHumanMembers(oneHuman), 1);
+  assert.equal(countHumanMembers(oneBotOnly), 0);
+
+  // Allowed for channels 1, 2, 3, 4 (activeCount + pendingCount = 0..3)
+  for (let active = 0; active < 4; active++) {
+    assert.equal(shouldAutoJoinChannel({ channel: oneHuman, activeCount: active, maxChannels: 4 }), true);
+  }
+  // Blocked for 5th channel
+  assert.equal(shouldAutoJoinChannel({ channel: oneHuman, activeCount: 4, maxChannels: 4 }), false);
+  assert.equal(shouldAutoJoinChannel({ channel: oneHuman, activeCount: 3, pendingCount: 1, maxChannels: 4 }), false);
+  // Blocked for bots-only, Stage, AFK, disabled, already active/pending
+  assert.equal(shouldAutoJoinChannel({ channel: oneBotOnly, maxChannels: 4 }), false);
+  assert.equal(shouldAutoJoinChannel({ channel: stage, maxChannels: 4 }), false);
+  assert.equal(shouldAutoJoinChannel({ channel: afk, guildAfkChannelId: 'afk', maxChannels: 4 }), false);
+  assert.equal(shouldAutoJoinChannel({ channel: oneHuman, autoEnabled: false, maxChannels: 4 }), false);
+  assert.equal(shouldAutoJoinChannel({ channel: oneHuman, alreadyActiveOrPending: true, maxChannels: 4 }), false);
 });
 
 test('commands: all 12 slash commands are valid and satisfy Discord limits', () => {

@@ -50,6 +50,7 @@ Apri questo link per invitare **`Napoletano`** nel server NAPL (include `Connett
 - **Riconoscimento vocale wakeword `"Napoletano"` pronto subito (0 chiavi API!):** con `STT_PROVIDER=auto` (default), se non metti chiavi cloud, il bot usa automaticamente **Whisper locale integrato** (`@huggingface/transformers` + `onnx-community/whisper-base`, salvato in `data/models` al primo utilizzo — **non ti chiede mai Groq!**).
 - **Opzionale (solo se vuoi trascrizione cloud ultra-veloce o sintesi LLM):** `GROQ_API_KEY`, `GEMINI_API_KEY`, `OPENAI_API_KEY` oppure `STT_API_URL`.
 
+- **Auto-ingresso in fino a 4 canali vocali insieme:** attivo di default (`AUTO_VOICE_MAX_CHANNELS=4`, gestibile con **`/voce auto`**). Appena almeno 1 persona entra in un canale vocale (escluso AFK), un worker libero entra da solo con la propria sessione isolata (usando la chat testuale integrata di quel canale vocale) ed esce automaticamente dopo 8 secondi quando tutti se ne vanno.
 - **Sessioni separate & più canali vocali contemporaneamente:** ogni canale testuale e vocale ha memoria, coda audio e ascolto separati. Discord limita 1 canale vocale per singolo account bot: per avere Napoletano in **2+ canali vocali nello stesso momento** nel server NAPL, crea 1 o più bot secondari nel Developer Portal, invitali nel server e inserisci i loro token nel `.env` così:
   ```env
   VOICE_WORKER_TOKENS=token_bot_2,token_bot_3

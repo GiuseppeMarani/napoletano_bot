@@ -14,6 +14,7 @@ Guida completa di riferimento del bot Discord **`napoletano_bot`** per il **clan
 | `/voce stato` | — | Mostra canale vocale attivo, voce neurale, wakeword, provider STT (`groq`/`gemini`/`openai`/`custom`) e ultima frase ascoltata. |
 | `/voce parla` | `testo` | Fa pronunciare subito una frase al bot in vocale (test audio TTS neurale). |
 | `/voce timbro` | `voce` | Cambia la voce neurale italiana (Microsoft Edge Neural TTS): **Giuseppe** (default), **Diego**, **Elsa**, **Isabella**. |
+| `/voce auto` *(admin)* | `attivo` | Attiva/disattiva l'**ingresso automatico** nei canali vocali appena entra 1 persona (fino a **4 canali insieme**, esce da solo dopo 8s se il canale si svuota). |
 | `/raid` | `struttura`, `preset`, `fusibili_verdi`, `fusibili_viola`, `fusibili_oro`, `fusibili_rossi` | Calcola **Decoder necessari** (`Verdi 1 pt`, `Viola 3 pt`, `Oro 5 pt`) e **tempo totale** (`12s` per decoder) per tutte le 13 strutture/recinzioni. |
 | `/timer` | — | Countdown live in **ora italiana** per **Wipe settimanale (Federal Raid)**, **Sit-Down Business** (ogni 4h) e **Sit-Down Distretti** (EU/NA). |
 | `/sos` | `distretto`, `plot`, `dettagli` | Lancia un allarme raid base pingando il ruolo clan, con bottoni persistenti **🛡️ Sto arrivando!** e **✅ Cessato allarme**. |

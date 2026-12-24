@@ -17,6 +17,11 @@ export function parseWorkerTokens(raw = '', primaryToken = '') {
   return result;
 }
 
+const parsedAutoMax = Number.parseInt(process.env.AUTO_VOICE_MAX_CHANNELS ?? '4', 10);
+const autoVoiceMaxChannels = Number.isFinite(parsedAutoMax)
+  ? Math.max(1, Math.min(10, parsedAutoMax))
+  : 4;
+
 const discordToken = process.env.DISCORD_TOKEN?.trim() ?? '';
 
 export const config = {
@@ -30,6 +35,7 @@ export const config = {
   voiceWakeword: (process.env.VOICE_WAKEWORD?.trim() || 'napoletano').toLowerCase(),
   ttsVoice: process.env.TTS_VOICE?.trim() || 'it-IT-GiuseppeMultilingualNeural',
   voiceWorkerTokens: parseWorkerTokens(process.env.VOICE_WORKER_TOKENS, discordToken),
+  autoVoiceMaxChannels,
   sttProvider: (process.env.STT_PROVIDER?.trim() || 'auto').toLowerCase(),
   localWhisperModel: process.env.LOCAL_WHISPER_MODEL?.trim() || 'onnx-community/whisper-tiny',
   groqApiKey: process.env.GROQ_API_KEY?.trim() ?? '',

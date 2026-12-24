@@ -1,4 +1,4 @@
-import { MessageFlags, SlashCommandBuilder } from 'discord.js';
+import { MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
 import { getActiveSttProvider } from '../services/sttService.js';
 import { DEFAULT_TTS_VOICE, ITALIAN_VOICES } from '../services/ttsService.js';
 import { getGuildVoiceStatuses, joinGuildVoice, leaveVoiceChannel, speakInChannel } from '../services/voiceService.js';
@@ -43,6 +43,17 @@ export const data = new SlashCommandBuilder()
           .addChoices(
             ...Object.values(ITALIAN_VOICES).map((v) => ({ name: v.label, value: v.id })),
           ),
+      ),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('auto')
+      .setDescription('Attiva o disattiva ingresso/uscita automatica nei canali vocali (max 4)')
+      .addBooleanOption((opt) =>
+        opt
+          .setName('attivo')
+          .setDescription('True = entra da solo appena c\'è 1 persona, False = solo con /voce entra')
+          .setRequired(true),
       ),
   );
 
@@ -136,6 +147,7 @@ export async function execute(interaction, { db, config }) {
         { name: 'Sessioni attive', value: `**${sessions.length}** / ${totalWorkers} worker`, inline: true },
         { name: 'Worker liberi', value: `**${freeWorkers}**`, inline: true },
         { name: 'Provider STT', value: activeProvider === 'local' ? '`local` (Whisper integrato)' : (activeProvider ? `\`${activeProvider}\`` : '*Non configurato*'), inline: true },
+        { name: 'Auto-ingresso (max ' + (config.autoVoiceMaxChannels ?? 4) + ' canali)', value: settings.auto_voice === 0 ? '⚪ Disattivo (`/voce auto`)' : '🟢 Attivo (entra appena c\'è 1 persona)', inline: true },
         { name: 'Voce Neurale (TTS)', value: activeVoiceLabel, inline: false },
       );
 
@@ -188,6 +200,27 @@ export async function execute(interaction, { db, config }) {
 
     await interaction.reply({
       content: `✅ Voce neurale salvata: **${selected.label}**${spoke ? ' (ti sto facendo subito un test audio nel tuo canale!).' : '.'}`,
+      flags: MessageFlags.Ephemeral,
+    });
+    return;
+  }
+
+  if (sub === 'auto') {
+    const isManager = interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild);
+    if (!isManager) {
+      await interaction.reply({
+        content: 'Solo chi ha il permesso **Gestisci Server** può cambiare l\'auto-ingresso vocale.',
+        flags: MessageFlags.Ephemeral,
+      });
+      return;
+    }
+
+    const enabled = interaction.options.getBoolean('attivo', true);
+    db.upsertGuildSettings(interaction.guildId, { auto_voice: enabled ? 1 : 0 });
+    await interaction.reply({
+      content: enabled
+        ? `✅ **Auto-ingresso vocale ATTIVO:** appena entra almeno 1 persona in un canale vocale (fino a **${config.autoVoiceMaxChannels ?? 4}** canali insieme), un worker entra da solo e esce quando il canale si svuota.`
+        : '⚪ **Auto-ingresso vocale DISATTIVO:** da ora i bot entrano solo con `/voce entra`.',
       flags: MessageFlags.Ephemeral,
     });
   }
