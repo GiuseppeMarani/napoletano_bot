@@ -302,5 +302,13 @@ export async function transcribePcmAudio(pcmBuffer, config = {}) {
     return transcribeWithLocalWhisper(pcmBuffer, config);
   }
   const wav = pcm48kStereoToWav16kMono(pcmBuffer);
-  return transcribeAudioWav(wav, config);
+  try {
+    return await transcribeAudioWav(wav, config);
+  } catch (err) {
+    if ((config.sttProvider || 'auto').toLowerCase() === 'auto') {
+      console.warn(`[stt] ${provider} fallito (${err.message}), passo automaticamente a Whisper locale.`);
+      return transcribeWithLocalWhisper(pcmBuffer, config);
+    }
+    throw err;
+  }
 }
