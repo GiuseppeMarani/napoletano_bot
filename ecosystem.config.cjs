@@ -7,6 +7,7 @@ module.exports = {
       instances: 1,
       autorestart: true,
       watch: false,
+      windowsHide: true,
       max_memory_restart: '1500M',
       env: {
         NODE_ENV: 'production',

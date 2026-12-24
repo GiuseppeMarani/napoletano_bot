@@ -153,7 +153,7 @@ export function createMp3AudioResource(mp3Buffers) {
       '-ac', '2',
       'pipe:1',
     ],
-    { stdio: ['pipe', 'pipe', 'ignore'] },
+    { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true },
   );
 
   const killFfmpeg = () => {
