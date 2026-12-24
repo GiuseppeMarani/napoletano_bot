@@ -25,10 +25,10 @@ import { COLORS, createBaseEmbed, truncate } from '../utils/embeds.js';
 
 // Strictly keyed by voiceChannelId so every voice channel has an isolated session
 const sessions = new Map();
-const MIN_PCM_BYTES = Math.floor(48000 * 4 * 0.45);
-const MAX_PCM_BYTES = Math.floor(48000 * 4 * 14);
+const MIN_PCM_BYTES = Math.floor(48000 * 4 * 0.30);
+const MAX_PCM_BYTES = Math.floor(48000 * 4 * 12);
 const FOLLOW_UP_WINDOW_MS = 12_000;
-const TRIGGER_COOLDOWN_MS = 2_500;
+const TRIGGER_COOLDOWN_MS = 2_000;
 
 function getSessionVoice(session) {
   const settings = session.db.getGuildSettings(session.guildId);
@@ -95,8 +95,20 @@ export function stopSpeakingInChannel(voiceChannelId) {
 }
 
 async function processUserAudio(session, userId, pcmBuffer) {
-  if (session.destroyed || pcmBuffer.length < MIN_PCM_BYTES) return;
-  if (computePcmRms(pcmBuffer) < MIN_SPEECH_RMS) return;
+  if (session.destroyed) return;
+  const durSec = (pcmBuffer.length / (48000 * 4)).toFixed(2);
+  const rms = Math.round(computePcmRms(pcmBuffer));
+
+  if (pcmBuffer.length < MIN_PCM_BYTES) {
+    console.log(`[voice:${session.voiceChannelName}] ⏭️ Clip troppo corta da ${userId} (${durSec}s)`);
+    return;
+  }
+  if (rms < MIN_SPEECH_RMS) {
+    console.log(`[voice:${session.voiceChannelName}] ⏭️ Audio basso/silenzio da ${userId} (${durSec}s, RMS=${rms} < ${MIN_SPEECH_RMS})`);
+    return;
+  }
+
+  console.log(`[voice:${session.voiceChannelName}] 🎤 Audio ricevuto da ${userId}: ${durSec}s, RMS=${rms}`);
 
   const provider = getActiveSttProvider(session.config);
   if (!provider) {
@@ -111,14 +123,19 @@ async function processUserAudio(session, userId, pcmBuffer) {
   }
 
   let transcript = '';
+  const sttStart = Date.now();
   try {
     transcript = await transcribePcmAudio(pcmBuffer, session.config);
+    console.log(`[voice:${session.voiceChannelName}] 📝 STT (${provider}, ${Date.now() - sttStart}ms): "${transcript}"`);
   } catch (err) {
-    console.warn(`[voice:${session.voiceChannelId}] Errore STT (${provider}):`, err.message);
+    console.warn(`[voice:${session.voiceChannelName}] ⚠️ Errore STT (${provider}):`, err.message);
     return;
   }
 
-  if (isNoiseTranscript(transcript)) return;
+  if (isNoiseTranscript(transcript)) {
+    console.log(`[voice:${session.voiceChannelName}] ⏭️ Scartato come rumore/allucinazione: "${transcript}"`);
+    return;
+  }
 
   const settings = session.db.getGuildSettings(session.guildId);
   const style = getStyle(settings.style);
@@ -130,8 +147,10 @@ async function processUserAudio(session, userId, pcmBuffer) {
   let query = '';
   if (parsed.matched) {
     query = parsed.query;
+    console.log(`[voice:${session.voiceChannelName}] 🎯 Wakeword rilevata! Query: "${query}"`);
   } else if (inFollowUp) {
     query = transcript.trim();
+    console.log(`[voice:${session.voiceChannelName}] 🎯 Follow-up diretto! Query: "${query}"`);
   } else {
     return;
   }
@@ -209,7 +228,7 @@ function attachReceiverListener(session) {
     const opusStream = connection.receiver.subscribe(userId, {
       end: {
         behavior: EndBehaviorType.AfterSilence,
-        duration: 850,
+        duration: 550,
       },
     });
 
@@ -217,7 +236,7 @@ function attachReceiverListener(session) {
     try {
       decoder = new prism.opus.Decoder({ rate: 48000, channels: 2, frameSize: 960 });
     } catch (err) {
-      console.error(`[voice:${session.voiceChannelId}] Errore decoder Opus:`, err.message);
+      console.error(`[voice:${session.voiceChannelName}] ⚠️ Errore decoder Opus:`, err.message);
       opusStream.destroy();
       session.activeUsers.delete(userId);
       return;
@@ -227,19 +246,22 @@ function attachReceiverListener(session) {
     let totalBytes = 0;
     let finished = false;
 
-    const finalize = () => {
+    const finalize = (err) => {
+      if (err) {
+        console.warn(`[voice:${session.voiceChannelName}] ⚠️ Errore stream audio (${userId}):`, err.message ?? err);
+      }
       if (finished) return;
       finished = true;
       session.activeUsers.delete(userId);
       decoder.destroy();
       opusStream.destroy();
-      if (totalBytes >= MIN_PCM_BYTES) {
+      if (totalBytes > 0) {
         void processUserAudio(session, userId, Buffer.concat(chunks));
       }
     };
 
-    opusStream.on('error', finalize);
-    decoder.on('error', finalize);
+    opusStream.on('error', (err) => finalize(err));
+    decoder.on('error', (err) => finalize(err));
     decoder.on('data', (chunk) => {
       if (totalBytes + chunk.length > MAX_PCM_BYTES) {
         finalize();
@@ -248,7 +270,7 @@ function attachReceiverListener(session) {
       chunks.push(chunk);
       totalBytes += chunk.length;
     });
-    decoder.on('end', finalize);
+    decoder.on('end', () => finalize());
 
     opusStream.pipe(decoder);
   });

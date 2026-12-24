@@ -137,6 +137,10 @@ test('wakeword: matches "Napoletano" variants and extracts spoken command', () =
   assert.equal(variant.matched, true);
   assert.equal(variant.query, 'come si rapina la banca');
 
+  const tinyVariant = extractWakewordCommand("Un'apolitano. Come stai?");
+  assert.equal(tinyVariant.matched, true);
+  assert.equal(tinyVariant.query, 'come stai');
+
   const onlyWake = extractWakewordCommand('Napoletano!');
   assert.equal(onlyWake.matched, true);
   assert.equal(onlyWake.query, '');
@@ -238,6 +242,21 @@ test('knowledgeEngine: answers known local topics immediately', () => {
   const policeAns = matchLocalKnowledge('come funziona la tangente della polizia?');
   assert.ok(policeAns);
   assert.equal(policeAns.sourceType, 'local');
+
+  const mancionAns = matchLocalKnowledge('quanti decoder per una mancion full legendary?');
+  assert.ok(mancionAns);
+  assert.ok(mancionAns.answerText.includes('240'));
+
+  const chitchat = matchLocalKnowledge('come stai?');
+  assert.ok(chitchat);
+  assert.equal(chitchat.sourceType, 'local');
+  assert.ok(chitchat.speechText.length > 5);
+
+  const forzaNapoli = matchLocalKnowledge('forza napoli');
+  assert.ok(forzaNapoli);
+  assert.ok(forzaNapoli.speechText.toLowerCase().includes('napoli'));
+
+  assert.equal(MIN_SPEECH_RMS, 90);
 
   const unknown = matchLocalKnowledge('quanto costa lo yacht d oro di Natale 2027');
   assert.equal(unknown, null);

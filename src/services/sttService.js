@@ -1,7 +1,7 @@
 import path from 'node:path';
 
-export const MIN_SPEECH_RMS = 320;
-export const DEFAULT_LOCAL_WHISPER_MODEL = 'onnx-community/whisper-base';
+export const MIN_SPEECH_RMS = 90;
+export const DEFAULT_LOCAL_WHISPER_MODEL = 'onnx-community/whisper-tiny';
 
 const WHISPER_HALLUCINATIONS = [
   'sottotitoli creati',
@@ -133,27 +133,18 @@ async function getLocalWhisperPipeline(config = {}) {
 
   localPipelineModel = model;
   localPipelinePromise = (async () => {
+    const start = Date.now();
     const { pipeline, env } = await import('@huggingface/transformers');
     const dbDir = path.dirname(path.resolve(config.dbPath || './data/napl-bot.sqlite'));
     env.cacheDir = path.join(dbDir, 'models');
-    console.log(`[stt-local] Caricamento Whisper locale "${model}" (cache: ${env.cacheDir})...`);
+    console.log(`[stt-local] Caricamento Whisper locale "${model}" q8 (cache: ${env.cacheDir})...`);
 
-    try {
-      const asr = await pipeline('automatic-speech-recognition', model, {
-        dtype: { encoder_model: 'fp32', decoder_model_merged: 'q8' },
-        device: 'cpu',
-      });
-      console.log(`[stt-local] ✅ Whisper locale "${model}" pronto (0 chiavi API).`);
-      return asr;
-    } catch (err) {
-      console.warn(`[stt-local] Fallback dtype q8 per "${model}": ${err.message}`);
-      const asr = await pipeline('automatic-speech-recognition', model, {
-        dtype: 'q8',
-        device: 'cpu',
-      });
-      console.log(`[stt-local] ✅ Whisper locale "${model}" pronto (q8).`);
-      return asr;
-    }
+    const asr = await pipeline('automatic-speech-recognition', model, {
+      dtype: 'q8',
+      device: 'cpu',
+    });
+    console.log(`[stt-local] ✅ Whisper locale "${model}" pronto in ${Date.now() - start}ms (0 chiavi API).`);
+    return asr;
   })().catch((err) => {
     localPipelinePromise = null;
     localPipelineModel = null;

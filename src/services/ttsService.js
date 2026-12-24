@@ -4,6 +4,8 @@ import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import ffmpegPath from 'ffmpeg-static';
 
 export const DEFAULT_TTS_VOICE = 'it-IT-GiuseppeMultilingualNeural';
+const TTS_CACHE_MAX = 40;
+const ttsMp3Cache = new Map();
 
 export const ITALIAN_VOICES = {
   'it-IT-GiuseppeMultilingualNeural': {
@@ -68,11 +70,15 @@ export async function synthesizeEdgeMp3Buffer(text, voiceName = DEFAULT_TTS_VOIC
   if (!clean) throw new Error('Testo vuoto per TTS neurale.');
 
   const resolvedVoice = ITALIAN_VOICES[voiceName]?.id || DEFAULT_TTS_VOICE;
+  const cacheKey = `${resolvedVoice}:${clean}`;
+  const cached = ttsMp3Cache.get(cacheKey);
+  if (cached) return cached;
+
   const tts = new MsEdgeTTS();
 
   try {
     await tts.setMetadata(resolvedVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const { audioStream } = tts.toStream(clean, { rate: '+5%' });
+    const { audioStream } = tts.toStream(clean, { rate: '+10%' });
 
     const buffer = await new Promise((resolve, reject) => {
       const chunks = [];
@@ -96,6 +102,11 @@ export async function synthesizeEdgeMp3Buffer(text, voiceName = DEFAULT_TTS_VOIC
     if (buffer.length < 256) {
       throw new Error('Audio Edge TTS vuoto o troppo corto.');
     }
+    if (ttsMp3Cache.size >= TTS_CACHE_MAX) {
+      const oldestKey = ttsMp3Cache.keys().next().value;
+      if (oldestKey) ttsMp3Cache.delete(oldestKey);
+    }
+    ttsMp3Cache.set(cacheKey, buffer);
     return buffer;
   } finally {
     try {

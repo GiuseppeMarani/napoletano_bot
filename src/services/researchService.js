@@ -208,7 +208,7 @@ async function fetchCachedSitemap(sitemapUrl) {
   }
   const res = await fetch(sitemapUrl, {
     headers: { 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(7000),
+    signal: AbortSignal.timeout(4000),
   });
   if (!res.ok) throw new Error(`Sitemap HTTP ${res.status}`);
   const xml = await res.text();
@@ -244,7 +244,7 @@ async function searchSitemapSource(domain, sitemapUrl, tokens) {
 
   const res = await fetch(picked.url, {
     headers: { 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(7000),
+    signal: AbortSignal.timeout(4000),
   });
   if (!res.ok) return null;
   const html = await res.text();
@@ -268,7 +268,7 @@ async function searchIgamemag(tokens) {
   const apiUrl = `https://igamemag.com/wp-json/wp/v2/posts?search=${encodeURIComponent(searchQuery)}&per_page=5&_fields=link,title,excerpt,content`;
   const res = await fetch(apiUrl, {
     headers: { 'User-Agent': USER_AGENT },
-    signal: AbortSignal.timeout(7000),
+    signal: AbortSignal.timeout(4000),
   });
   if (!res.ok) return null;
   const posts = await res.json();

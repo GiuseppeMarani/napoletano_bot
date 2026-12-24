@@ -11,12 +11,12 @@ const CACHE_MAX_ENTRIES = 100;
 const answerCache = new Map();
 
 const BUILDING_KEYWORDS = [
-  { id: 'small_house', keys: ['small house', 'casa piccola', 'casetta'] },
-  { id: 'mansion', keys: ['mansion', 'villa'] },
-  { id: 'chem_lab', keys: ['chemical lab', 'chemical laboratory', 'laboratorio chimico', 'laboratorio'] },
+  { id: 'small_house', keys: ['small house', 'small aus', 'casa piccola', 'casetta'] },
+  { id: 'mansion', keys: ['mansion', 'mancion', 'menscion', 'manscion', 'villa'] },
+  { id: 'chem_lab', keys: ['chemical lab', 'chemical laboratory', 'laboratorio chimico', 'laboratorio', 'chimic'] },
   { id: 'large_garage', keys: ['large garage', 'large car garage', 'garage grande'] },
-  { id: 'car_garage', keys: ['car garage', 'garage'] },
-  { id: 'grow_room', keys: ['grow room', 'serra'] },
+  { id: 'car_garage', keys: ['car garage', 'garage', 'garag'] },
+  { id: 'grow_room', keys: ['grow room', 'serra', 'grow'] },
   { id: 'warehouse', keys: ['warehouse', 'magazzino'] },
   { id: 'workshop', keys: ['workshop', 'officina'] },
   { id: 'trailer', keys: ['trailer', 'roulotte'] },
@@ -25,6 +25,18 @@ const BUILDING_KEYWORDS = [
   { id: 'mesh_fence', keys: ['mesh fence', 'recinzione rete', 'rete'] },
   { id: 'farm_fence', keys: ['farm fence', 'recinzione agricola'] },
 ];
+
+function buildQuickReply(title, text, styleName) {
+  return {
+    sourceType: 'local',
+    title,
+    answerText: text,
+    speechText: cleanSpeechText(text),
+    confidence: 'alta',
+    confidenceLabel: `🟢 Alta (risposta istantanea${styleName === 'napoletano' ? ' NAPL' : ''})`,
+    sources: [],
+  };
+}
 
 function getCached(key) {
   const entry = answerCache.get(key);
@@ -47,6 +59,37 @@ function setCached(key, value) {
 export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId = null } = {}) {
   const q = normalizeText(rawQuery);
   if (!q) return null;
+  const styleName = db && guildId ? (db.getGuildSettings(guildId).style || 'napoletano') : 'napoletano';
+  const isNapl = styleName === 'napoletano';
+
+  // 0. Instant chitchat / greetings (0ms, 0 tokens, 0 web calls)
+  if (/(come stai|come va|tutto bene|tutt appost|che si dice|come butta|come te la passi)/.test(q)) {
+    const reply = isNapl
+      ? "Tutt'appost uagliò! Carico per Looty Bay, dimmi che te serve!"
+      : 'Tutto bene, pronto a darti una mano su ROB RUN. Dimmi pure!';
+    return buildQuickReply('Napoletano', reply, styleName);
+  }
+  if (/^(ciao|bella|buongiorno|buonasera|salve|ue|we|ehila|ehi|hey|yo|salut)\b/.test(q) && q.split(/\s+/).length <= 4) {
+    const reply = isNapl
+      ? 'Ue uagliò! Dimmi tutto, che ti serve su Rob Run?'
+      : 'Ciao! Dimmi come posso aiutarti su ROB RUN.';
+    return buildQuickReply('Napoletano', reply, styleName);
+  }
+  if (/(forza napoli|forza napl|sempre napoli)/.test(q)) {
+    return buildQuickReply('Forza Napoli!', "Sempre Forza Napoli uagliò! E forza clan NAPL!", styleName);
+  }
+  if (/(chi sei|cosa sai fare|che sai fare|aiutami)/.test(q)) {
+    const reply = isNapl
+      ? 'Sono Napoletano, il bot del clan NAPL! So calcoli raid, timer wipe e Sit-Down, rapine, armi, polizia, prigione e se non so qualcosa la cerco incrociando 3 siti affidabili.'
+      : 'Sono il bot tattico del clan NAPL per ROB RUN: calcolo raid, timer, rapine, armi, polizia, prigione e ricerca incrociata su 2-3 fonti affidabili.';
+    return buildQuickReply('Chi sono', reply, styleName);
+  }
+  if (/^(grazie|bella li|grande|bravo|sei forte|mitico|perfetto|top)\b/.test(q) && q.split(/\s+/).length <= 4) {
+    const reply = isNapl
+      ? 'Figurati uagliò, sempre a disposizione!'
+      : 'Di nulla, sempre disponibile!';
+    return buildQuickReply('Napoletano', reply, styleName);
+  }
 
   // 1. Raid calculation lookup (headline-first speech)
   if (/(decoder|raid|fusibil|difes|hacker|sfond)/.test(q)) {

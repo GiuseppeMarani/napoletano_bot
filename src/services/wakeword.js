@@ -6,6 +6,13 @@ const DEFAULT_VARIANTS = [
   'napulitano',
   'napoletani',
   'napoletana',
+  'napolitano',
+  'napole tano',
+  'napoletanoo',
+  'un apolitano',
+  'apolitano',
+  'apoletano',
+  'napolettano',
 ];
 
 const STOP_WORDS_SET = new Set([

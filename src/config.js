@@ -31,7 +31,7 @@ export const config = {
   ttsVoice: process.env.TTS_VOICE?.trim() || 'it-IT-GiuseppeMultilingualNeural',
   voiceWorkerTokens: parseWorkerTokens(process.env.VOICE_WORKER_TOKENS, discordToken),
   sttProvider: (process.env.STT_PROVIDER?.trim() || 'auto').toLowerCase(),
-  localWhisperModel: process.env.LOCAL_WHISPER_MODEL?.trim() || 'onnx-community/whisper-base',
+  localWhisperModel: process.env.LOCAL_WHISPER_MODEL?.trim() || 'onnx-community/whisper-tiny',
   groqApiKey: process.env.GROQ_API_KEY?.trim() ?? '',
   geminiApiKey: process.env.GEMINI_API_KEY?.trim() ?? '',
   openaiApiKey: process.env.OPENAI_API_KEY?.trim() ?? '',
