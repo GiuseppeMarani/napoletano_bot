@@ -476,6 +476,25 @@ test('voiceAutoManager: joins with >=1 human up to 4 channels, skips AFK/bots/St
   assert.equal(shouldAutoJoinChannel({ channel: afk, guildAfkChannelId: 'afk', maxChannels: 4 }), false);
   assert.equal(shouldAutoJoinChannel({ channel: oneHuman, autoEnabled: false, maxChannels: 4 }), false);
   assert.equal(shouldAutoJoinChannel({ channel: oneHuman, alreadyActiveOrPending: true, maxChannels: 4 }), false);
+
+  // Fallback to guild.voiceStates.cache when channel.members is stale/empty, excluding worker bots & deduplicating
+  const staleChannel = {
+    id: 'v1',
+    type: ChannelType.GuildVoice,
+    members: new Map([['u1', { id: 'u1', user: { bot: false } }]]),
+    guild: {
+      voiceStates: {
+        cache: new Map([
+          ['u1', { id: 'u1', channelId: 'v1', member: { user: { bot: false } } }],
+          ['u2', { id: 'u2', channelId: 'v1', member: { user: { bot: false } } }],
+          ['worker1', { id: 'worker1', channelId: 'v1', member: { user: { bot: true } } }],
+          ['worker2', { id: 'worker2', channelId: 'v1', member: null }],
+          ['otherCh', { id: 'otherCh', channelId: 'v2', member: { user: { bot: false } } }],
+        ]),
+      },
+    },
+  };
+  assert.equal(countHumanMembers(staleChannel, { extraBotIds: new Set(['worker2']) }), 2);
 });
 
 test('voiceGreetings and voice_seen_users avoid repeating wakeword intro and respect cooldown', () => {

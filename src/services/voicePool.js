@@ -7,6 +7,10 @@ async function loginWorker(token, workerId) {
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildVoiceStates],
   });
 
+  client.on(Events.Error, (err) => {
+    console.warn(`[voice-pool:${workerId}] ⚠️ Errore client:`, err.message);
+  });
+
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => {
       client.destroy().catch(() => {});

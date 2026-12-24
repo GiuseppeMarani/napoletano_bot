@@ -1,17 +1,42 @@
 import { ChannelType, Events } from 'discord.js';
 import { getWorkersForGuild } from './voicePool.js';
-import { getGuildVoiceStatuses, joinGuildVoice, leaveVoiceChannel } from './voiceService.js';
+import {
+  getGuildVoiceStatuses,
+  joinGuildVoice,
+  leaveVoiceChannel,
+  pruneDeadSessions,
+  setUnexpectedDisconnectHandler,
+} from './voiceService.js';
 
 const JOIN_DEBOUNCE_MS = 1_500;
-const LEAVE_GRACE_MS = 8_000;
+const LEAVE_GRACE_MS = 15_000;
+const WATCHDOG_INTERVAL_MS = 20_000;
+const REJOIN_DELAY_MS = 2_500;
 
-export function countHumanMembers(channel) {
-  if (!channel?.members) return 0;
-  let count = 0;
-  for (const member of channel.members.values()) {
-    if (!member?.user?.bot) count += 1;
+export function countHumanMembers(channel, { extraBotIds = null } = {}) {
+  if (!channel) return 0;
+  const humans = new Set();
+
+  if (channel.members) {
+    for (const [key, member] of channel.members.entries()) {
+      const id = member?.id ?? key;
+      if (!member?.user?.bot && !extraBotIds?.has(id)) {
+        humans.add(id);
+      }
+    }
   }
-  return count;
+
+  const voiceStates = channel.guild?.voiceStates?.cache;
+  if (voiceStates) {
+    for (const vs of voiceStates.values()) {
+      if (vs.channelId !== channel.id) continue;
+      if (vs.member?.user?.bot === true) continue;
+      if (extraBotIds?.has(vs.id)) continue;
+      humans.add(vs.id);
+    }
+  }
+
+  return humans.size;
 }
 
 export function shouldAutoJoinChannel({
@@ -22,13 +47,14 @@ export function shouldAutoJoinChannel({
   maxChannels = 4,
   autoEnabled = true,
   alreadyActiveOrPending = false,
+  extraBotIds = null,
 }) {
   if (!autoEnabled) return false;
   if (!channel) return false;
   if (channel.type !== ChannelType.GuildVoice) return false;
   if (guildAfkChannelId && channel.id === guildAfkChannelId) return false;
   if (alreadyActiveOrPending) return false;
-  if (countHumanMembers(channel) < 1) return false;
+  if (countHumanMembers(channel, { extraBotIds }) < 1) return false;
   if (activeCount + pendingCount >= maxChannels) return false;
   return true;
 }
@@ -57,6 +83,14 @@ export function initAutoVoiceManager(primaryClient, db, config) {
     }
   }
 
+  function getWorkerBotIds(guildId) {
+    const ids = new Set();
+    for (const w of getWorkersForGuild(guildId)) {
+      if (w.client?.user?.id) ids.add(w.client.user.id);
+    }
+    return ids;
+  }
+
   function countPendingForGuild(guildId) {
     let count = 0;
     for (const [chId] of pendingJoinTimers) {
@@ -71,13 +105,14 @@ export function initAutoVoiceManager(primaryClient, db, config) {
     return count;
   }
 
-  function scheduleAutoJoin(channel) {
+  function scheduleAutoJoin(channel, { silentJoin = false, delayMs = JOIN_DEBOUNCE_MS } = {}) {
     if (!channel?.guild) return;
     const guild = channel.guild;
     const settings = db.getGuildSettings(guild.id);
     const status = getGuildVoiceStatuses(guild.id);
     const workerCount = getWorkersForGuild(guild.id).length;
     const maxChannels = Math.min(config.autoVoiceMaxChannels ?? 4, workerCount);
+    const extraBotIds = getWorkerBotIds(guild.id);
 
     cancelTimer(pendingLeaveTimers, channel.id);
 
@@ -92,6 +127,7 @@ export function initAutoVoiceManager(primaryClient, db, config) {
       maxChannels,
       autoEnabled: settings.auto_voice !== 0,
       alreadyActiveOrPending,
+      extraBotIds,
     });
 
     if (!allowed) return;
@@ -105,6 +141,7 @@ export function initAutoVoiceManager(primaryClient, db, config) {
       const freshStatus = getGuildVoiceStatuses(guild.id);
       const freshMax = Math.min(config.autoVoiceMaxChannels ?? 4, getWorkersForGuild(guild.id).length);
       const freshActive = freshStatus.sessions.some((s) => s.channelId === channel.id);
+      const freshBotIds = getWorkerBotIds(guild.id);
 
       const stillAllowed = shouldAutoJoinChannel({
         channel: freshChannel,
@@ -114,6 +151,7 @@ export function initAutoVoiceManager(primaryClient, db, config) {
         maxChannels: freshMax,
         autoEnabled: freshSettings.auto_voice !== 0,
         alreadyActiveOrPending: freshActive || joiningNow.has(channel.id),
+        extraBotIds: freshBotIds,
       });
       if (!stillAllowed) return;
 
@@ -128,14 +166,15 @@ export function initAutoVoiceManager(primaryClient, db, config) {
           db,
           config,
           moveIfBusy: false,
+          silentJoin,
         });
-        console.log(`[auto-voice] ✅ Entrato automaticamente in "${info.channelName}" con ${info.workerTag}`);
+        console.log(`[auto-voice] ✅ Entrato automaticamente in "${info.channelName}" con ${info.workerTag}${silentJoin ? ' (silenzioso)' : ''}`);
       } catch (err) {
         console.warn(`[auto-voice] ⚠️ Impossibile entrare in "${freshChannel.name}":`, err.message);
       } finally {
         joiningNow.delete(channel.id);
       }
-    }, JOIN_DEBOUNCE_MS);
+    }, delayMs);
 
     timer.unref?.();
     pendingJoinTimers.set(channel.id, timer);
@@ -144,9 +183,10 @@ export function initAutoVoiceManager(primaryClient, db, config) {
   function scheduleAutoLeave(channel) {
     if (!channel?.guild) return;
     const guild = channel.guild;
+    const extraBotIds = getWorkerBotIds(guild.id);
     cancelTimer(pendingJoinTimers, channel.id);
 
-    if (countHumanMembers(channel) > 0) return;
+    if (countHumanMembers(channel, { extraBotIds }) > 0) return;
 
     const status = getGuildVoiceStatuses(guild.id);
     const isActive = status.sessions.some((s) => s.channelId === channel.id);
@@ -155,7 +195,8 @@ export function initAutoVoiceManager(primaryClient, db, config) {
     const timer = setTimeout(() => {
       pendingLeaveTimers.delete(channel.id);
       const freshChannel = guild.channels.cache.get(channel.id);
-      if (freshChannel && countHumanMembers(freshChannel) > 0) return;
+      const freshBotIds = getWorkerBotIds(guild.id);
+      if (freshChannel && countHumanMembers(freshChannel, { extraBotIds: freshBotIds }) > 0) return;
 
       const res = leaveVoiceChannel({ guildId: guild.id, voiceChannelId: channel.id });
       if (res.ok) {
@@ -167,10 +208,35 @@ export function initAutoVoiceManager(primaryClient, db, config) {
     pendingLeaveTimers.set(channel.id, timer);
   }
 
+  setUnexpectedDisconnectHandler(({ guildId, voiceChannelId, voiceChannelName, reason }) => {
+    const guild = primaryClient.guilds.cache.get(guildId);
+    const freshChannel = guild?.channels?.cache?.get(voiceChannelId);
+    if (!freshChannel) return;
+    const settings = db.getGuildSettings(guildId);
+    if (settings.auto_voice === 0) return;
+    const extraBotIds = getWorkerBotIds(guildId);
+    if (countHumanMembers(freshChannel, { extraBotIds }) < 1) return;
+
+    console.log(`[auto-voice] 🔄 Disconnessione imprevista da "${voiceChannelName}" (${reason}) con utenti ancora presenti: rientro silenzioso...`);
+    scheduleAutoJoin(freshChannel, { silentJoin: true, delayMs: REJOIN_DELAY_MS });
+  });
+
   function onVoiceStateUpdate(oldState, newState) {
     const member = newState.member ?? oldState.member;
-    if (member?.user?.bot) return;
+    const guildId = newState.guild?.id ?? oldState.guild?.id;
     if (oldState.channelId === newState.channelId) return;
+
+    if (member?.user?.bot) {
+      if (!guildId) return;
+      const extraBotIds = getWorkerBotIds(guildId);
+      if (extraBotIds.has(member.id) && oldState.channel && newState.channelId !== oldState.channelId) {
+        pruneDeadSessions(oldState.guild);
+        if (countHumanMembers(oldState.channel, { extraBotIds }) >= 1) {
+          scheduleAutoJoin(oldState.channel, { silentJoin: true, delayMs: REJOIN_DELAY_MS });
+        }
+      }
+      return;
+    }
 
     if (newState.channel) {
       scheduleAutoJoin(newState.channel);
@@ -182,22 +248,42 @@ export function initAutoVoiceManager(primaryClient, db, config) {
 
   primaryClient.on(Events.VoiceStateUpdate, onVoiceStateUpdate);
 
-  function sweepOccupiedChannels() {
+  function sweepOccupiedChannels({ silentJoin = false } = {}) {
     for (const guild of primaryClient.guilds.cache.values()) {
       const settings = db.getGuildSettings(guild.id);
       if (settings.auto_voice === 0) continue;
 
+      pruneDeadSessions(guild);
+      const extraBotIds = getWorkerBotIds(guild.id);
+      const maxChannels = Math.min(config.autoVoiceMaxChannels ?? 4, getWorkersForGuild(guild.id).length);
+
       const occupied = [...guild.channels.cache.values()]
-        .filter((ch) => ch.type === ChannelType.GuildVoice && ch.id !== guild.afkChannelId && countHumanMembers(ch) >= 1)
-        .slice(0, config.autoVoiceMaxChannels ?? 4);
+        .filter((ch) => ch.type === ChannelType.GuildVoice && ch.id !== guild.afkChannelId && countHumanMembers(ch, { extraBotIds }) >= 1)
+        .sort((a, b) => countHumanMembers(b, { extraBotIds }) - countHumanMembers(a, { extraBotIds }))
+        .slice(0, maxChannels);
 
       for (const ch of occupied) {
-        scheduleAutoJoin(ch);
+        scheduleAutoJoin(ch, { silentJoin });
+      }
+
+      const status = getGuildVoiceStatuses(guild.id);
+      for (const s of status.sessions) {
+        const ch = guild.channels.cache.get(s.channelId);
+        if (!ch || countHumanMembers(ch, { extraBotIds }) === 0) {
+          if (ch) scheduleAutoLeave(ch);
+        }
       }
     }
   }
 
+  const watchdogTimer = setInterval(() => {
+    sweepOccupiedChannels({ silentJoin: true });
+  }, WATCHDOG_INTERVAL_MS);
+  watchdogTimer.unref?.();
+
   function stop() {
+    clearInterval(watchdogTimer);
+    setUnexpectedDisconnectHandler(null);
     primaryClient.off(Events.VoiceStateUpdate, onVoiceStateUpdate);
     for (const timer of pendingJoinTimers.values()) clearTimeout(timer);
     for (const timer of pendingLeaveTimers.values()) clearTimeout(timer);

@@ -33,6 +33,11 @@ import { COLORS, createBaseEmbed, truncate } from '../utils/embeds.js';
 // Strictly keyed by voiceChannelId so every voice channel has an isolated session
 const sessions = new Map();
 const lastGreetingByGuild = new Map();
+let unexpectedDisconnectHandler = null;
+
+export function setUnexpectedDisconnectHandler(fn) {
+  unexpectedDisconnectHandler = typeof fn === 'function' ? fn : null;
+}
 const MIN_PCM_BYTES = Math.floor(48000 * 4 * 0.24);
 const MAX_PCM_BYTES = Math.floor(48000 * 4 * 12);
 const FOLLOW_UP_WINDOW_MS = 25_000;
@@ -936,6 +941,7 @@ export async function joinGuildVoice({
     voiceChannelName,
     guildId,
     workerId: worker.id,
+    workerUserId: worker.client.user?.id ?? null,
     workerTag: worker.client.user.tag,
     guild: workerGuild,
     textChannel,
@@ -964,19 +970,59 @@ export async function joinGuildVoice({
     speechEpoch: 0,
     currentResource: null,
     destroyed: false,
+    intentionalLeave: false,
+    reconnecting: false,
     warnedNoStt: false,
     joinedAt: Date.now(),
     lastActivity: null,
   };
 
+  player.on('error', (err) => {
+    console.warn(`[voice:${voiceChannelName}] ⚠️ Errore AudioPlayer:`, err.message);
+  });
+
+  connection.on('error', (err) => {
+    console.warn(`[voice:${voiceChannelName}] ⚠️ Errore VoiceConnection:`, err.message);
+  });
+
   connection.on(VoiceConnectionStatus.Disconnected, async () => {
+    if (session.destroyed || session.intentionalLeave || session.reconnecting) return;
+    session.reconnecting = true;
+    console.log(`[voice:${voiceChannelName}] 🔄 Disconnessione temporanea rilevata, provo a riconnettermi...`);
     try {
       await Promise.race([
         entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
         entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
+        entersState(connection, VoiceConnectionStatus.Ready, 5_000),
       ]);
+      console.log(`[voice:${voiceChannelName}] ✅ Riconnessione vocale riuscita!`);
+      session.reconnecting = false;
+      return;
     } catch {
-      destroySession(voiceChannelId);
+      // Stage 2: explicit rejoin attempt before giving up
+    }
+
+    if (session.destroyed || session.intentionalLeave || connection.state.status === VoiceConnectionStatus.Destroyed) {
+      session.reconnecting = false;
+      return;
+    }
+
+    try {
+      connection.rejoin();
+      await entersState(connection, VoiceConnectionStatus.Ready, 8_000);
+      console.log(`[voice:${voiceChannelName}] ✅ Rejoin vocale riuscito!`);
+      session.reconnecting = false;
+    } catch {
+      session.reconnecting = false;
+      if (!session.destroyed && !session.intentionalLeave) {
+        destroySession(voiceChannelId, { unexpected: true, reason: 'disconnect_timeout' });
+      }
+    }
+  });
+
+  connection.on(VoiceConnectionStatus.Destroyed, () => {
+    if (!session.destroyed) {
+      destroySession(voiceChannelId, { unexpected: !session.intentionalLeave, reason: 'connection_destroyed' });
     }
   });
 
@@ -1021,10 +1067,12 @@ export async function joinGuildVoice({
   };
 }
 
-function destroySession(voiceChannelId) {
+function destroySession(voiceChannelId, { unexpected = false, reason = 'manual' } = {}) {
   const session = sessions.get(voiceChannelId);
   if (!session) return false;
+  if (!unexpected) session.intentionalLeave = true;
   session.destroyed = true;
+  session.reconnecting = false;
   session.speechEpoch += 1;
   session.ttsQueue.length = 0;
   try {
@@ -1037,7 +1085,48 @@ function destroySession(voiceChannelId) {
   }
   sessions.delete(voiceChannelId);
   clearChannelSession(session.sessionKey);
+
+  if (unexpected && typeof unexpectedDisconnectHandler === 'function') {
+    queueMicrotask(() => {
+      try {
+        unexpectedDisconnectHandler({
+          guildId: session.guildId,
+          voiceChannelId,
+          voiceChannelName: session.voiceChannelName,
+          reason,
+        });
+      } catch (err) {
+        console.warn(`[voice:${session.voiceChannelName}] ⚠️ Errore handler disconnessione:`, err.message);
+      }
+    });
+  }
   return true;
+}
+
+export function pruneDeadSessions(guild) {
+  if (!guild?.id) return 0;
+  const now = Date.now();
+  let pruned = 0;
+
+  for (const session of getGuildSessions(guild.id)) {
+    const connDestroyed = session.connection?.state?.status === VoiceConnectionStatus.Destroyed;
+    let staleVoiceState = false;
+
+    if (!connDestroyed && !session.reconnecting && now - session.joinedAt > 20_000 && session.workerUserId) {
+      const vs = guild.voiceStates?.cache?.get(session.workerUserId);
+      if (!vs || vs.channelId !== session.voiceChannelId) {
+        staleVoiceState = true;
+      }
+    }
+
+    if (connDestroyed || staleVoiceState) {
+      console.log(`[voice:${session.voiceChannelName}] 🧹 Rimossa sessione stale/scollegata (worker non più nel canale)`);
+      destroySession(session.voiceChannelId, { unexpected: !session.intentionalLeave, reason: connDestroyed ? 'connection_destroyed' : 'stale_voice_state' });
+      pruned += 1;
+    }
+  }
+
+  return pruned;
 }
 
 export function leaveVoiceChannel({ guildId, voiceChannelId = null }) {

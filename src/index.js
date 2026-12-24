@@ -40,6 +40,10 @@ let stopAntiNuke = null;
 let autoVoiceManager = null;
 
 function wireClientEvents(client) {
+  client.on(Events.Error, (err) => {
+    console.warn('[discord] ⚠️ Errore client:', err.message);
+  });
+
   client.once(Events.ClientReady, async (readyClient) => {
     console.log(`✅ Bot NAPL online come ${readyClient.user.tag} su ${readyClient.guilds.cache.size} server.`);
     const workers = await initVoicePool(readyClient, config.voiceWorkerTokens);
@@ -167,6 +171,9 @@ async function shutdown(signal) {
 
 process.on('SIGINT', () => void shutdown('SIGINT'));
 process.on('SIGTERM', () => void shutdown('SIGTERM'));
+process.on('unhandledRejection', (reason) => {
+  console.error('[process] ⚠️ Unhandled rejection:', reason);
+});
 
 async function start() {
   try {
