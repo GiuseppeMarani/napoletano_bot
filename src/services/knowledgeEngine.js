@@ -4,6 +4,7 @@ import { getChannelContext, recordChannelTurn } from './channelSessionStore.js';
 import { getLatestPatchSummary } from './monitorService.js';
 import { detectNeapolitan, normalizeNeapolitanToItalian } from './neapolitanService.js';
 import { calculateRaid } from './raidCalculator.js';
+import { evaluateRaidRoi } from './raidRoiService.js';
 import { formatRomeDateTime, getBusinessSitDownStatus, getNextDistrictSitDown, getNextWipe } from './scheduleService.js';
 import { fetchPlayerCount } from './steamService.js';
 import { answerGeneralWithLlm, extractTrailingQuestion, normalizeText, researchRobRunTopic } from './researchService.js';
@@ -247,6 +248,21 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
     return buildQuickReply('Base sotto attacco / Hackeraggio pannello', text, isNapl, followUp);
   }
 
+  // 0b. Raid ROI calculator ("conviene raidare una Small House con 15 fusibili oro?")
+  const roi = evaluateRaidRoi(rawQuery, isNapl);
+  if (roi) {
+    return {
+      sourceType: 'local',
+      title: roi.title,
+      answerText: roi.answerText,
+      speechText: cleanSpeechText(roi.speechText),
+      confidence: 'alta',
+      confidenceLabel: '🟢 Alta (matematica decoder + stime baratti)',
+      sources: [{ domain: 'Database locale NAPL', title: 'ROI Raid & Baratti', url: LINKS.robrunInfo, snippet: roi.bestOption }],
+      replyInNeapolitan: isNapl,
+    };
+  }
+
   // 1. Raid calculation lookup (headline-first speech)
   if (/(decoder|raid|fusibil|difes|hacker|sfond)/.test(q)) {
     const matched = BUILDING_KEYWORDS.find((entry) => entry.keys.some((k) => q.includes(k)));
@@ -348,17 +364,35 @@ function isSpecificItemLookup(q) {
 }
 
   // 3. Heists (concise headline-first speech) — never hijack specific item lookups
+  const withLesson = (result, topicKey) => {
+    if (!db || !guildId || !result) return result;
+    try {
+      const lessons = db.listTacticalLessons(guildId, topicKey, 1);
+      if (lessons.length > 0) {
+        const note = lessons[0].lesson_text;
+        return {
+          ...result,
+          answerText: `${result.answerText}\n\n📝 **Debrief NAPL passato:** ${note}`,
+          speechText: cleanSpeechText(`${result.speechText} Occhio al debrief passato: ${note}`, 480),
+        };
+      }
+    } catch {
+      // ignore
+    }
+    return result;
+  };
+
   if (/(rapina banca|looty bay bank|\bbank\b|banca)/.test(q) && !/(conto|ricicl|tass|id card|keycard|tessera|scheda|access card|cash bag|drill|trapano)/.test(q)) {
-    return buildHeistResult(HEISTS.bank, isNapl);
+    return withLesson(buildHeistResult(HEISTS.bank, isNapl), 'banca');
   }
   if (/(grand hotel|hotel|buletti)/.test(q) && !isSpecificItemLookup(q)) {
-    return buildHeistResult(HEISTS.grand_hotel, isNapl);
+    return withLesson(buildHeistResult(HEISTS.grand_hotel, isNapl), 'grand hotel');
   }
   if (/(art gallery|galleria|teche)/.test(q) && !isSpecificItemLookup(q)) {
-    return buildHeistResult(HEISTS.art_gallery, isNapl);
+    return withLesson(buildHeistResult(HEISTS.art_gallery, isNapl), 'art gallery');
   }
   if (/(gioielleri|negozi)/.test(q) && !isSpecificItemLookup(q)) {
-    return buildHeistResult(HEISTS.jewelry, isNapl);
+    return withLesson(buildHeistResult(HEISTS.jewelry, isNapl), 'gioielleria');
   }
 
   // 4. Local topic guides

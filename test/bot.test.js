@@ -23,6 +23,12 @@ import { diffItemStats, parseRobRunItemStats } from '../src/services/monitorServ
 import { checkQuizAnswer, isQuizGiveUp, pickQuizQuestion } from '../src/services/quizService.js';
 import { parseSpokenReminder } from '../src/services/reminderParser.js';
 import { resolveTargetLanguage } from '../src/services/translateService.js';
+import { normalizeItalianNumbers, parseItalianNumberToken } from '../src/services/italianNumbers.js';
+import { hasPotentialActionSignal, validateRoutedAction } from '../src/services/intentRouter.js';
+import { evaluateRaidRoi } from '../src/services/raidRoiService.js';
+import { analyzeEnemyIntel, recordEnemySighting } from '../src/services/enemyIntelService.js';
+import { renderTacticalMapPng } from '../src/services/tacticalMapService.js';
+import { parseVisionJson } from '../src/services/visionScannerService.js';
 import { createDatabase } from '../src/db/database.js';
 import { commands } from '../src/commands/index.js';
 
@@ -562,7 +568,7 @@ test('discordFuzzy and voiceActions: fuzzy names/channels, relative move, roles,
   assert.deepEqual(parseVoiceAction('sposta ciro in vocale due'), {
     type: 'move_to_channel',
     targetName: 'ciro',
-    channelName: 'vocale due',
+    channelName: 'vocale 2',
   });
   assert.deepEqual(parseVoiceAction('sposta il nostro invocale 3'), {
     type: 'move_to_channel',
@@ -971,7 +977,98 @@ test('new clan features: calc/tz, reminders, quiz, item diff, DB CRUD, and voice
   assert.equal(parseVoiceAction('porta tutti qui')?.type, 'mass_move');
 });
 
-test('commands: all 14 slash commands are valid and satisfy Discord limits', () => {
+test('advanced AI & rare features: italianNumbers, intentRouter, raidROI, enemyIntel, mapPNG, vision, debrief recall', () => {
+  // 1. Spoken Italian numbers (compound words + multipliers, preserving indefinite articles)
+  assert.equal(parseItalianNumberToken('ventisette'), 27);
+  assert.equal(parseItalianNumberToken('quarantadue'), 42);
+  assert.equal(parseItalianNumberToken('centocinquanta'), 150);
+  assert.equal(parseItalianNumberToken('duemila'), 2000);
+  assert.equal(normalizeItalianNumbers('togli tre decoder e aggiungi ventisette fusibili'), 'togli 3 decoder e aggiungi 27 fusibili');
+  assert.equal(normalizeItalianNumbers('un milione e duecentomila'), '1200000');
+  assert.equal(normalizeItalianNumbers('mezzo milione'), '500000');
+  assert.equal(normalizeItalianNumbers('conviene raidare una small house?'), 'conviene raidare una small house?');
+
+  // 2. Natural-language intent router guards
+  assert.equal(hasPotentialActionSignal('sposta marco giù nel canale sotto'), true);
+  assert.equal(hasPotentialActionSignal('dove posso trovare i decoder?'), false);
+  assert.deepEqual(
+    validateRoutedAction({ type: 'map_pin_add', kind: 'enemy', label: 'XYZ', district: 'Rivertown', plot: '4' }),
+    { type: 'map_pin_add', kind: 'enemy', label: 'XYZ', district: 'Rivertown', plot: '4' },
+  );
+  assert.equal(validateRoutedAction({ type: 'invented_hack' }), null);
+  assert.equal(validateRoutedAction({ type: 'none' }), null);
+
+  // 3. Raid ROI calculator with spoken Italian numbers
+  const roi = evaluateRaidRoi('conviene raidare una small house con quindici fusibili oro?');
+  assert.ok(roi);
+  assert.equal(roi.totalDefense, 15 + 15 * 5); // 90
+  assert.ok(roi.cheapest > 0);
+  assert.ok(roi.answerText.includes('Break-even minimo'));
+  assert.equal(evaluateRaidRoi('come stai?'), null);
+
+  // 4. Enemy clan intel + tactical map PNG + new DB tables + debrief auto-recall
+  const db = createDatabase(':memory:');
+  try {
+    db.addMapPin({ guildId: 'g1', kind: 'ally', label: 'NAPL HQ', district: 'Highlands', plot: '2' });
+    db.addMapPin({ guildId: 'g1', kind: 'enemy', label: 'XYZ', district: 'Rivertown', plot: '4' });
+    assert.equal(db.listMapPins('g1').length, 2);
+    assert.equal(db.listMapPins('g1', 'enemy').length, 1);
+
+    const png = renderTacticalMapPng({ db, guildId: 'g1' });
+    assert.ok(Buffer.isBuffer(png));
+    assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+    assert.ok(png.length > 2000);
+
+    recordEnemySighting({ db, guildId: 'g1', clanName: 'XYZ', district: 'Rivertown', now: Date.UTC(2026, 5, 10, 19, 0, 0) });
+    recordEnemySighting({ db, guildId: 'g1', clanName: 'XYZ', district: 'Rivertown', now: Date.UTC(2026, 5, 11, 20, 0, 0) });
+    const intel = analyzeEnemyIntel({ db, guildId: 'g1', clanName: 'XYZ' });
+    assert.equal(intel.total, 2);
+    assert.equal(intel.topDistrict, 'Rivertown');
+    assert.equal(intel.peakBlock.key, '20-24');
+
+    // Tactical debrief auto-recall inside heist local answer
+    db.addTacticalLesson({ guildId: 'g1', topicKey: 'banca', topicLabel: 'Banca', lessonText: 'ci hanno pushato sul drill' });
+    const bankAns = matchLocalKnowledge('come si rapina la banca', { db, guildId: 'g1' });
+    assert.ok(bankAns.answerText.includes('ci hanno pushato sul drill'));
+    assert.ok(bankAns.speechText.includes('ci hanno pushato sul drill'));
+
+    // Member quotes
+    db.addMemberQuote({ guildId: 'g1', userId: 'u1', quoteText: 'Aizamm o bottino!' });
+    assert.equal(db.listMemberQuotes('g1', 'u1').length, 1);
+  } finally {
+    db.close();
+  }
+
+  // 5. Vision JSON parser
+  assert.deepEqual(
+    parseVisionJson('Ecco il risultato: ```json\n{"kind":"fuses","uncommon":2,"epic":3}\n```'),
+    { kind: 'fuses', uncommon: 2, epic: 3 },
+  );
+  assert.equal(parseVisionJson('nessun json'), null);
+
+  // 6. New voice action parsers (with Italian spoken numbers!)
+  assert.equal(parseVoiceAction('abbiamo ventisette fusibili oro in base')?.quantity, 27);
+  assert.equal(parseVoiceAction('scegli tre di noi per il party')?.count, 3);
+  assert.equal(parseVoiceAction('che stanno facendo in vocale 2')?.type, 'channel_radar');
+  assert.equal(parseVoiceAction('registra il briefing')?.op, 'start');
+  assert.equal(parseVoiceAction('fine briefing')?.op, 'stop');
+  assert.equal(parseVoiceAction('ascolta tutti e due e decidi')?.type, 'arbiter_start');
+  assert.equal(parseVoiceAction('debrief Banca: ci hanno pushato sul drill')?.type, 'debrief_save');
+  assert.equal(parseVoiceAction('salva questa perla di ciro: Forza Napoli')?.type, 'quote_save');
+  assert.equal(parseVoiceAction('rispondi come farebbe ciro: andiamo in banca')?.type, 'imitate_member');
+  assert.deepEqual(parseVoiceAction('segna base nemica dei XYZ a Rivertown plot 4'), {
+    type: 'map_pin_add',
+    kind: 'enemy',
+    label: 'XYZ',
+    district: 'Rivertown',
+    plot: '4',
+  });
+  assert.equal(parseVoiceAction('mostra la mappa tattica')?.type, 'map_show');
+  assert.equal(parseVoiceAction('abbiamo avvistato i XYZ a Rivertown')?.type, 'enemy_sighting');
+  assert.equal(parseVoiceAction('a che ora giocano i XYZ')?.type, 'enemy_intel');
+});
+
+test('commands: all 15 slash commands are valid and satisfy Discord limits', () => {
   const seen = new Set();
   const nameRegex = /^[\w-]{1,32}$/;
 
@@ -999,5 +1096,5 @@ test('commands: all 14 slash commands are valid and satisfy Discord limits', () 
     checkOptions(json.options);
   }
 
-  assert.equal(commands.length, 14);
+  assert.equal(commands.length, 15);
 });

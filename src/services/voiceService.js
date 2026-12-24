@@ -10,6 +10,7 @@ import OpusScript from 'opusscript';
 import { getStyle } from '../data/robrunData.js';
 import { clearChannelSession, recordChannelTurn } from './channelSessionStore.js';
 import { buildFollowUpContextTokens, evaluateFollowUpReply } from './followUpMatcher.js';
+import { routeNaturalVoiceIntent } from './intentRouter.js';
 import { answerQuestion } from './knowledgeEngine.js';
 import { detectNeapolitan } from './neapolitanService.js';
 import { checkQuizAnswer, isQuizGiveUp } from './quizService.js';
@@ -51,7 +52,7 @@ function isStealthActive(session, now = Date.now()) {
   return Boolean(session && now < (session.stealthUntil || 0));
 }
 
-function deliverVoiceOrStealth(session, text, { voiceName = null, forceVoice = false, onDone = null } = {}) {
+function deliverVoiceOrStealth(session, text, { voiceName = null, forceVoice = false, effect = 'normal', onDone = null } = {}) {
   if (!text || session.destroyed) return false;
   if (isStealthActive(session) && !forceVoice) {
     if (typeof onDone === 'function') {
@@ -63,18 +64,34 @@ function deliverVoiceOrStealth(session, text, { voiceName = null, forceVoice = f
     }
     return false;
   }
-  enqueueSpeech(session, text, voiceName, onDone);
+  enqueueSpeech(session, text, voiceName, onDone, effect);
   return true;
+}
+
+export function enqueuePoliteSpeech(session, text, { minSilenceMs = 5000, maxWaitMs = 25_000, voiceName = null, effect = 'normal' } = {}) {
+  if (!text || !session || session.destroyed) return;
+  const startedAt = Date.now();
+  const attempt = () => {
+    if (session.destroyed) return;
+    const quietFor = Date.now() - (session.lastHumanSpeechAt || 0);
+    if ((session.activeUsers.size === 0 && quietFor >= minSilenceMs) || Date.now() - startedAt >= maxWaitMs) {
+      deliverVoiceOrStealth(session, text, { voiceName, effect });
+      return;
+    }
+    const timer = setTimeout(attempt, 800);
+    timer.unref?.();
+  };
+  attempt();
 }
 
 function getGuildSessions(guildId) {
   return [...sessions.values()].filter((s) => s.guildId === guildId && !s.destroyed);
 }
 
-function enqueueSpeech(session, text, voiceName = null, onDone = null) {
+function enqueueSpeech(session, text, voiceName = null, onDone = null, effect = 'normal') {
   if (!text || session.destroyed) return;
   const resolvedVoice = voiceName || getSessionVoice(session);
-  session.ttsQueue.push({ text, voiceName: resolvedVoice, onDone });
+  session.ttsQueue.push({ text, voiceName: resolvedVoice, onDone, effect });
   if (!session.speakingNow) {
     void drainTtsQueue(session);
   }
@@ -87,11 +104,11 @@ async function drainTtsQueue(session) {
   }
   session.speakingNow = true;
   const myEpoch = session.speechEpoch;
-  const { text, voiceName, onDone } = session.ttsQueue.shift();
+  const { text, voiceName, onDone, effect = 'normal' } = session.ttsQueue.shift();
   let completedNormally = false;
 
   try {
-    const resource = await synthesizeVoiceResource(text, voiceName, getSessionRate(session));
+    const resource = await synthesizeVoiceResource(text, voiceName, getSessionRate(session), { effect });
     // Abort stale audio if interrupted while synthesizing
     if (session.destroyed || session.speechEpoch !== myEpoch) {
       resource?.metadata?.kill?.();
@@ -198,8 +215,82 @@ async function processUserAudio(session, userId, pcmBuffer) {
   const parsed = extractWakewordCommand(transcript, session.config.voiceWakeword);
   const now = Date.now();
   const isBusySpeaking = session.speakingNow || session.ttsQueue.length > 0;
+  const speakerName = session.guild.members.cache.get(userId)?.displayName || 'Giocatore';
 
-  // 0a. Intercom reply capture (forwards reply back to requesting channel!)
+  // Record rolling 2-minute buffer for Cross-Channel Radar (#2)
+  session.recentTranscripts.push({ ts: now, userId, name: speakerName, text: transcript.trim() });
+  session.recentTranscripts = session.recentTranscripts.filter((t) => now - t.ts < 120_000).slice(-20);
+
+  // Record Briefing Secretary transcript (#4)
+  if (session.briefing && now < session.briefing.expiresAt && !parsed.matched) {
+    session.briefing.lines.push(`${speakerName}: ${transcript.trim()}`);
+    if (session.briefing.lines.length > 80) session.briefing.lines.shift();
+  }
+
+  // Record AI Dispute Arbiter statements (#10)
+  if (session.arbiter && now < session.arbiter.expiresAt && !parsed.matched) {
+    const existing = session.arbiter.statements.get(userId) || { name: speakerName, texts: [] };
+    existing.texts.push(transcript.trim());
+    session.arbiter.statements.set(userId, existing);
+    if (session.arbiter.statements.size >= 2) {
+      void finalizeArbiter(session);
+      return;
+    }
+  }
+
+  // Collective Raid Panic confirmation (#5)
+  if (session.pendingPanicSos && now < session.pendingPanicSos.expiresAt && isAffirmativeReply(transcript)) {
+    session.pendingPanicSos = null;
+    const settingsNow = session.db.getGuildSettings(session.guildId);
+    const alert = session.db.createSosAlert({
+      guildId: session.guildId,
+      channelId: settingsNow.sos_channel_id || session.textChannel?.id || session.voiceChannelId,
+      authorId: userId,
+      district: 'Highlands',
+      details: 'Emergenza collettiva rilevata automaticamente in vocale!',
+    });
+    if (settingsNow.sos_channel_id || session.textChannel?.id) {
+      try {
+        const ch = await session.guild.client.channels.fetch(settingsNow.sos_channel_id || session.textChannel.id);
+        if (ch?.isTextBased?.()) {
+          const { buildSosMessagePayload } = await import('../utils/embeds.js');
+          const sent = await ch.send(buildSosMessagePayload(alert, settingsNow.style, settingsNow.clan_role_id));
+          session.db.setSosMessageId(alert.id, sent.id);
+        }
+      } catch {
+        // ignore
+      }
+    }
+    broadcastInGuildVoice({
+      guildId: session.guildId,
+      text: `Allarme raid! Emergenza confermata in ${session.voiceChannelName}! Tutti in difesa!`,
+      forceVoice: true,
+      effect: 'radio',
+    });
+    return;
+  }
+
+  // Collective Raid Panic Detector (#5): >= 2 distinct users in 10s
+  if (/(ci stanno raidando|stanno hackerando|stanno al pannello|ci stanno bucando|sotto attacco|raid in base|stanno acherando)/i.test(transcript)) {
+    if (now - (session.lastPanicAlertAt || 0) > 60_000) {
+      session.panicHits.set(userId, now);
+      for (const [uid, ts] of session.panicHits.entries()) {
+        if (now - ts > 10_000) session.panicHits.delete(uid);
+      }
+      if (session.panicHits.size >= 2) {
+        session.panicHits.clear();
+        session.lastPanicAlertAt = now;
+        session.pendingPanicSos = { expiresAt: now + 15_000 };
+        deliverVoiceOrStealth(session, 'Emergenza rilevata! Volete che lancio l\'SOS a tutto il clan?', {
+          forceVoice: true,
+          effect: 'radio',
+        });
+        return;
+      }
+    }
+  }
+
+  // 0a. Intercom reply capture (forwards reply back to requesting channel with radio effect!)
   if (session.intercomReturn && now < session.intercomReturn.expiresAt) {
     const bridge = session.intercomReturn;
     session.intercomReturn = null;
@@ -207,7 +298,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
     const srcSession = sessions.get(bridge.sourceVoiceChannelId);
     if (srcSession && !srcSession.destroyed) {
       const forwarded = `Risposta da ${session.voiceChannelName}, ${responder} dice: ${transcript.trim()}.`;
-      deliverVoiceOrStealth(srcSession, forwarded, { forceVoice: true });
+      deliverVoiceOrStealth(srcSession, forwarded, { forceVoice: true, effect: 'radio' });
       if (srcSession.textChannel) {
         const embed = createBaseEmbed(settings.style, COLORS.info)
           .setTitle(`📡 Intercom — Risposta da ${truncate(session.voiceChannelName, 40)}`)
@@ -215,7 +306,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
         await srcSession.textChannel.send({ embeds: [embed] }).catch(() => {});
       }
     }
-    deliverVoiceOrStealth(session, 'Perfetto, riferisco subito!');
+    deliverVoiceOrStealth(session, 'Perfetto, riferisco subito!', { effect: 'radio' });
     return;
   }
 
@@ -412,9 +503,15 @@ async function processUserAudio(session, userId, pcmBuffer) {
     }
   }
 
-  // Check Discord voice actions first (roles, move members, deliver spoken message to another channel)
+  // Check Discord voice actions first (deterministic fast-path + natural-language LLM router fallback!)
   if (!skipVoiceActions) {
-    const voiceAction = parseVoiceAction(query);
+    let voiceAction = parseVoiceAction(query);
+    if (!voiceAction) {
+      voiceAction = await routeNaturalVoiceIntent(query, { config: session.config });
+      if (voiceAction) {
+        console.log(`[voice:${session.voiceChannelName}] 🧠 Intent naturale riconosciuto: ${voiceAction.type}`, voiceAction);
+      }
+    }
     if (voiceAction) {
       session.pendingFollowUp.delete(userId);
       console.log(`[voice:${session.voiceChannelName}] 🛠️ Azione vocale: ${voiceAction.type}`, voiceAction);
@@ -434,6 +531,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
           deliverVoiceMessageFn: deliverVoiceMessage,
           broadcastVoiceFn: broadcastInGuildVoice,
           startIntercomFn: startIntercomBridge,
+          summarizeChannelFn: summarizeOtherChannel,
           replyInNeapolitan,
         });
 
@@ -451,10 +549,27 @@ async function processUserAudio(session, userId, pcmBuffer) {
           };
         }
 
+        if (outcome.briefingOp === 'start') {
+          session.briefing = { lines: [], startedBy: userId, expiresAt: Date.now() + 10 * 60_000 };
+        } else if (outcome.briefingOp === 'stop') {
+          void finalizeBriefing(session);
+        }
+
+        if (outcome.startArbiter) {
+          session.arbiter = { statements: new Map(), expiresAt: Date.now() + 35_000 };
+          const arbTimer = setTimeout(() => {
+            if (session.arbiter && session.arbiter.statements.size > 0) {
+              void finalizeArbiter(session);
+            }
+          }, 35_000);
+          arbTimer.unref?.();
+        }
+
         if (!outcome.stealthOnly) {
           deliverVoiceOrStealth(session, outcome.message, {
             voiceName: outcome.voiceNameOverride || null,
             forceVoice: Boolean(outcome.forceVoice),
+            effect: outcome.effect || 'normal',
           });
         }
         if (session.textChannel) {
@@ -462,7 +577,9 @@ async function processUserAudio(session, userId, pcmBuffer) {
             .setTitle(`🛠️ ${outcome.title}`)
             .setDescription(outcome.message)
             .addFields({ name: 'Comando vocale', value: `<@${userId}>: "${truncate(query, 240)}"`, inline: false });
-          await session.textChannel.send({ embeds: [embed] }).catch(() => {});
+          const payload = { embeds: [embed] };
+          if (outcome.files?.length > 0) payload.files = outcome.files;
+          await session.textChannel.send(payload).catch(() => {});
         }
       } catch (err) {
         console.error(`[voice:${session.voiceChannelName}] ⚠️ Errore azione vocale:`, err);
@@ -572,6 +689,7 @@ function attachReceiverListener(session) {
     if (member?.user?.bot) return;
 
     session.activeUsers.add(userId);
+    session.lastHumanSpeechAt = Date.now();
     console.log(`[voice:${session.voiceChannelName}] 🔊 Speaking START da ${member?.user?.username || userId}`);
 
     const opusStream = connection.receiver.subscribe(userId, {
@@ -604,6 +722,7 @@ function attachReceiverListener(session) {
       if (finished) return;
       finished = true;
       session.activeUsers.delete(userId);
+      session.lastHumanSpeechAt = Date.now();
       try {
         decoder.delete();
       } catch {
@@ -744,6 +863,13 @@ export async function joinGuildVoice({
     stealthUntil: 0,
     intercomReturn: null,
     pendingQuiz: null,
+    recentTranscripts: [],
+    briefing: null,
+    arbiter: null,
+    panicHits: new Map(),
+    lastPanicAlertAt: 0,
+    pendingPanicSos: null,
+    lastHumanSpeechAt: 0,
     ttsQueue: [],
     speakingNow: false,
     speechEpoch: 0,
@@ -905,11 +1031,147 @@ export async function deliverVoiceMessage({
   return { delivered: true, joinedTemp: !info.alreadyActive };
 }
 
-export function broadcastInGuildVoice({ guildId, text, excludeChannelId = null, forceVoice = false }) {
+async function finalizeBriefing(session) {
+  const briefing = session.briefing;
+  session.briefing = null;
+  if (!briefing || briefing.lines.length === 0) {
+    deliverVoiceOrStealth(session, 'Non ho registrato abbastanza frasi nel briefing.');
+    return;
+  }
+
+  let planText = briefing.lines.slice(-12).map((l) => `• ${l}`).join('\n');
+  if (session.config?.groqApiKey) {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.config.groqApiKey}` },
+        body: JSON.stringify({
+          model: 'qwen/qwen3.8-27b',
+          messages: [
+            { role: 'system', content: 'Trasforma la trascrizione del briefing clan NAPL (ROB RUN) in un Piano d\'Azione pulito in italiano: Obiettivo, Orario, Ruoli/Chi porta cosa, Note. Solo fatti detti.' },
+            { role: 'user', content: briefing.lines.join('\n') },
+          ],
+          temperature: 0.1,
+          max_tokens: 180,
+        }),
+        signal: AbortSignal.timeout(7000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const text = data?.choices?.[0]?.message?.content?.trim();
+        if (text) planText = text;
+      }
+    } catch {
+      // keep raw transcript summary
+    }
+  }
+
+  const settings = session.db.getGuildSettings(session.guildId);
+  const embed = createBaseEmbed(settings.style, COLORS.napl)
+    .setTitle(`📋 Piano d'Azione Briefing — ${session.voiceChannelName}`)
+    .setDescription(truncate(planText, 3500));
+
+  const targetId = settings.alerts_channel_id || session.textChannel?.id;
+  if (targetId) {
+    try {
+      const ch = await session.guild.client.channels.fetch(targetId);
+      if (ch?.isTextBased?.()) await ch.send({ embeds: [embed] });
+    } catch {
+      // ignore
+    }
+  }
+  deliverVoiceOrStealth(session, 'Verbale briefing pronto e pubblicato in chat!');
+}
+
+async function finalizeArbiter(session) {
+  const arb = session.arbiter;
+  session.arbiter = null;
+  if (!arb || arb.statements.size === 0) return;
+
+  const entries = [...arb.statements.values()].map((e) => `${e.name}: "${e.texts.join(' ')}"`);
+  let verdict = `Sceglierei a sorte: ${[...arb.statements.values()][Math.floor(Math.random() * arb.statements.size)].name}!`;
+  if (session.config?.groqApiKey && entries.length >= 2) {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${session.config.groqApiKey}` },
+        body: JSON.stringify({
+          model: 'qwen/qwen3.8-27b',
+          messages: [
+            { role: 'system', content: 'Sei l\'arbitro ironico e imparziale del clan NAPL (ROB RUN). Ascolta le due versioni ed emetti un verdetto deciso in massimo 2 frasi brevi in italiano.' },
+            { role: 'user', content: entries.join('\n') },
+          ],
+          temperature: 0.5,
+          max_tokens: 110,
+        }),
+        signal: AbortSignal.timeout(6000),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const text = data?.choices?.[0]?.message?.content?.trim();
+        if (text) verdict = text;
+      }
+    } catch {
+      // keep fair fallback
+    }
+  }
+
+  const settings = session.db.getGuildSettings(session.guildId);
+  deliverVoiceOrStealth(session, `Verdetto arbitro: ${verdict}`);
+  if (session.textChannel) {
+    const embed = createBaseEmbed(settings.style, COLORS.war)
+      .setTitle('⚖️ Verdetto Arbitro NAPL')
+      .setDescription(truncate(verdict, 1500));
+    await session.textChannel.send({ embeds: [embed] }).catch(() => {});
+  }
+}
+
+export async function summarizeOtherChannel({ guildId, targetVoiceChannelId, config = {} }) {
+  const target = sessions.get(targetVoiceChannelId);
+  if (!target || target.guildId !== guildId || target.destroyed) {
+    return 'Non sono presente in quel canale vocale in questo momento.';
+  }
+  const now = Date.now();
+  const lines = target.recentTranscripts.filter((t) => now - t.ts < 120_000).map((t) => `${t.name}: ${t.text}`);
+  if (lines.length === 0) {
+    return `In ${target.voiceChannelName} è tutto tranquillo negli ultimi 2 minuti.`;
+  }
+  if (config?.groqApiKey) {
+    try {
+      const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.groqApiKey}` },
+        body: JSON.stringify({
+          model: 'qwen/qwen3.8-27b',
+          messages: [
+            { role: 'system', content: 'Riassumi in 1 sola frase breve in italiano cosa stanno facendo o dicendo nel canale vocale.' },
+            { role: 'user', content: lines.slice(-10).join('\n') },
+          ],
+          temperature: 0.1,
+          max_tokens: 70,
+        }),
+        signal: AbortSignal.timeout(4500),
+      });
+      if (res.ok) {
+        const data = await res.json();
+        const text = data?.choices?.[0]?.message?.content?.trim();
+        if (text) return text;
+      }
+    } catch {
+      // fallback
+    }
+  }
+  return `In ${target.voiceChannelName} stanno dicendo: ${lines.slice(-2).join('. ')}.`;
+}
+
+export function broadcastInGuildVoice({ guildId, text, excludeChannelId = null, forceVoice = false, effect = 'normal' }) {
   const guildSessions = getGuildSessions(guildId).filter((s) => s.voiceChannelId !== excludeChannelId);
   let delivered = 0;
   for (const s of guildSessions) {
-    if (deliverVoiceOrStealth(s, text, { forceVoice })) {
+    if (forceVoice) {
+      if (deliverVoiceOrStealth(s, text, { forceVoice: true, effect })) delivered += 1;
+    } else {
+      enqueuePoliteSpeech(s, text, { minSilenceMs: 3500, maxWaitMs: 12_000, effect });
       delivered += 1;
     }
   }
@@ -920,7 +1182,8 @@ export function speakToUserInGuild({ guildId, userId, text }) {
   for (const s of getGuildSessions(guildId)) {
     const ch = s.guild.channels.cache.get(s.voiceChannelId);
     if (ch?.members?.has?.(userId)) {
-      return deliverVoiceOrStealth(s, text);
+      enqueuePoliteSpeech(s, text, { minSilenceMs: 5000, maxWaitMs: 25_000 });
+      return true;
     }
   }
   return false;
@@ -963,7 +1226,7 @@ export async function startIntercomBridge({
     if (targetSession.intercomReturn?.sourceVoiceChannelId === sourceVoiceChannelId) {
       targetSession.intercomReturn.expiresAt = Date.now() + 18_000;
     }
-  });
+  }, 'radio');
   return { ok: true };
 }
 

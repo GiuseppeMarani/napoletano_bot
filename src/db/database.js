@@ -170,6 +170,48 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
       snapshot_json TEXT NOT NULL,
       updated_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS map_pins (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      label TEXT NOT NULL,
+      district TEXT NOT NULL,
+      plot TEXT,
+      notes TEXT,
+      created_by TEXT,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS enemy_sightings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      clan_name TEXT NOT NULL,
+      district TEXT NOT NULL,
+      notes TEXT,
+      hour_rome INTEGER NOT NULL,
+      reported_by TEXT,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS tactical_lessons (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      topic_key TEXT NOT NULL,
+      topic_label TEXT NOT NULL,
+      lesson_text TEXT NOT NULL,
+      created_by TEXT,
+      created_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS member_quotes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      quote_text TEXT NOT NULL,
+      created_by TEXT,
+      created_at INTEGER NOT NULL
+    );
   `);
 
   // Safe migrations for existing SQLite databases
@@ -397,6 +439,35 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
 
   const stmtRecentSos = db.prepare('SELECT * FROM sos_alerts WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?');
   const stmtRecentEvents = db.prepare('SELECT * FROM clan_events WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?');
+
+  const stmtAddPin = db.prepare(`
+    INSERT INTO map_pins (guild_id, kind, label, district, plot, notes, created_by, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+  const stmtListPinsAll = db.prepare('SELECT * FROM map_pins WHERE guild_id = ? ORDER BY created_at DESC');
+  const stmtListPinsKind = db.prepare('SELECT * FROM map_pins WHERE guild_id = ? AND kind = ? ORDER BY created_at DESC');
+  const stmtDeletePin = db.prepare('DELETE FROM map_pins WHERE guild_id = ? AND id = ?');
+
+  const stmtAddSighting = db.prepare(`
+    INSERT INTO enemy_sightings (guild_id, clan_name, district, notes, hour_rome, reported_by, created_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `);
+  const stmtListSightingsAll = db.prepare('SELECT * FROM enemy_sightings WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?');
+  const stmtListSightingsClan = db.prepare('SELECT * FROM enemy_sightings WHERE guild_id = ? AND LOWER(clan_name) = LOWER(?) ORDER BY created_at DESC LIMIT ?');
+
+  const stmtAddLesson = db.prepare(`
+    INSERT INTO tactical_lessons (guild_id, topic_key, topic_label, lesson_text, created_by, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  const stmtListLessonsAll = db.prepare('SELECT * FROM tactical_lessons WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?');
+  const stmtListLessonsTopic = db.prepare('SELECT * FROM tactical_lessons WHERE guild_id = ? AND topic_key = ? ORDER BY created_at DESC LIMIT ?');
+
+  const stmtAddQuote = db.prepare(`
+    INSERT INTO member_quotes (guild_id, user_id, quote_text, created_by, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  const stmtListQuotesAll = db.prepare('SELECT * FROM member_quotes WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?');
+  const stmtListQuotesUser = db.prepare('SELECT * FROM member_quotes WHERE guild_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?');
 
   function mapSos(row) {
     if (!row) return null;
@@ -795,6 +866,88 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
 
     listRecentEvents(guildId, limit = 5) {
       return stmtRecentEvents.all(guildId, Math.max(1, Math.trunc(limit))).map(mapEvent);
+    },
+
+    addMapPin({ guildId, kind = 'enemy', label, district, plot = null, notes = null, createdBy = null }) {
+      const normalizedKind = kind === 'ally' ? 'ally' : 'enemy';
+      const res = stmtAddPin.run(
+        guildId,
+        normalizedKind,
+        String(label ?? '').trim().slice(0, 60),
+        String(district ?? '').trim().slice(0, 40),
+        plot ? String(plot).trim().slice(0, 40) : null,
+        notes ? String(notes).trim().slice(0, 200) : null,
+        createdBy,
+        Date.now(),
+      );
+      return { id: Number(res.lastInsertRowid), guild_id: guildId, kind: normalizedKind, label, district, plot, notes };
+    },
+
+    listMapPins(guildId, kind = null) {
+      const rows = kind ? stmtListPinsKind.all(guildId, kind) : stmtListPinsAll.all(guildId);
+      return rows.map((r) => ({ ...r }));
+    },
+
+    removeMapPin(guildId, id) {
+      return stmtDeletePin.run(guildId, Number(id)).changes > 0;
+    },
+
+    addEnemySighting({ guildId, clanName, district, notes = null, hourRome = 0, reportedBy = null }) {
+      const res = stmtAddSighting.run(
+        guildId,
+        String(clanName ?? '').trim().slice(0, 40),
+        String(district ?? '').trim().slice(0, 40),
+        notes ? String(notes).trim().slice(0, 200) : null,
+        Math.max(0, Math.min(23, Math.trunc(Number(hourRome) || 0))),
+        reportedBy,
+        Date.now(),
+      );
+      return { id: Number(res.lastInsertRowid), clan_name: clanName, district, hour_rome: hourRome };
+    },
+
+    listEnemySightings(guildId, clanName = null, limit = 100) {
+      const rows = clanName
+        ? stmtListSightingsClan.all(guildId, String(clanName).trim(), Math.max(1, Math.trunc(limit)))
+        : stmtListSightingsAll.all(guildId, Math.max(1, Math.trunc(limit)));
+      return rows.map((r) => ({ ...r }));
+    },
+
+    addTacticalLesson({ guildId, topicKey, topicLabel, lessonText, createdBy = null }) {
+      const key = String(topicKey ?? '').trim().toLowerCase().slice(0, 40);
+      const res = stmtAddLesson.run(
+        guildId,
+        key,
+        String(topicLabel ?? key).trim().slice(0, 60),
+        String(lessonText ?? '').trim().slice(0, 300),
+        createdBy,
+        Date.now(),
+      );
+      return { id: Number(res.lastInsertRowid), topic_key: key, topic_label: topicLabel, lesson_text: lessonText };
+    },
+
+    listTacticalLessons(guildId, topicKey = null, limit = 10) {
+      const rows = topicKey
+        ? stmtListLessonsTopic.all(guildId, String(topicKey).trim().toLowerCase(), Math.max(1, Math.trunc(limit)))
+        : stmtListLessonsAll.all(guildId, Math.max(1, Math.trunc(limit)));
+      return rows.map((r) => ({ ...r }));
+    },
+
+    addMemberQuote({ guildId, userId, quoteText, createdBy = null }) {
+      const res = stmtAddQuote.run(
+        guildId,
+        userId,
+        String(quoteText ?? '').trim().slice(0, 280),
+        createdBy,
+        Date.now(),
+      );
+      return { id: Number(res.lastInsertRowid), user_id: userId, quote_text: quoteText };
+    },
+
+    listMemberQuotes(guildId, userId = null, limit = 30) {
+      const rows = userId
+        ? stmtListQuotesUser.all(guildId, userId, Math.max(1, Math.trunc(limit)))
+        : stmtListQuotesAll.all(guildId, Math.max(1, Math.trunc(limit)));
+      return rows.map((r) => ({ ...r }));
     },
 
     close() {

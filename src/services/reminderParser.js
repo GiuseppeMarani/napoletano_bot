@@ -1,3 +1,5 @@
+import { normalizeItalianNumbers } from './italianNumbers.js';
+
 const IT_NUM_WORDS = {
   un: 1,
   uno: 1,
@@ -78,7 +80,7 @@ function cleanReminderText(raw) {
 }
 
 export function parseSpokenReminder(rawText, now = Date.now(), timeZone = 'Europe/Rome') {
-  const cleaned = String(rawText ?? '')
+  const cleaned = normalizeItalianNumbers(String(rawText ?? ''))
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .replace(/[’]/g, "'")

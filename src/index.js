@@ -8,9 +8,11 @@ import { warmUpResearchCache } from './services/researchService.js';
 import { startScheduler } from './services/scheduler.js';
 import { warmUpLocalStt } from './services/sttService.js';
 import { warmUpTts } from './services/ttsService.js';
+import { scanGameScreenshot } from './services/visionScannerService.js';
 import { initAutoVoiceManager } from './services/voiceAutoManager.js';
 import { destroyVoicePool, initVoicePool } from './services/voicePool.js';
 import { disconnectAllVoice, speakToUserInGuild } from './services/voiceService.js';
+import { COLORS, createBaseEmbed, truncate } from './utils/embeds.js';
 
 if (!config.discordToken) {
   console.error('❌ DISCORD_TOKEN non configurato. Copia .env.example in .env e inserisci il token del bot.');
@@ -96,6 +98,30 @@ function wireClientEvents(client) {
       } catch {
         // Ignore secondary reply failures (e.g. expired interaction token)
       }
+    }
+  });
+
+  // Auto screenshot scanner in #scanner channels or when mentioning the bot with an image
+  client.on(Events.MessageCreate, async (message) => {
+    try {
+      if (!message.guild || message.author?.bot || message.attachments.size === 0) return;
+      const isScannerCh = String(message.channel?.name || '').toLowerCase().includes('scanner');
+      const isMentioned = client.user ? message.mentions.has(client.user) : false;
+      if (!isScannerCh && !isMentioned) return;
+
+      const img = [...message.attachments.values()].find((a) => String(a.contentType || '').startsWith('image/'));
+      if (!img) return;
+
+      const settings = db.getGuildSettings(message.guild.id);
+      const res = await scanGameScreenshot({ imageUrl: img.url, mode: 'auto', config });
+      const color = res.kind === 'fuses' ? COLORS.war : (res.kind === 'loot' ? COLORS.success : COLORS.info);
+      const embed = createBaseEmbed(settings.style, color)
+        .setTitle(res.title)
+        .setDescription(truncate(res.description, 3500))
+        .setThumbnail(img.url);
+      await message.reply({ embeds: [embed] }).catch(() => {});
+    } catch (err) {
+      console.warn('[scanner] Errore auto-scan:', err.message);
     }
   });
 }

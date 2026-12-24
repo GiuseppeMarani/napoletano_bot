@@ -1,3 +1,5 @@
+import { normalizeItalianNumbers } from './italianNumbers.js';
+
 const WORD_NUMBERS = {
   zero: '0',
   un: '1',
@@ -63,7 +65,7 @@ function stripAccents(str) {
 }
 
 function normalizeSpokenExpression(raw) {
-  let expr = stripAccents(raw)
+  let expr = stripAccents(normalizeItalianNumbers(raw))
     .replace(/^(?:quanto\s+fa|calcola|quanto\s+e|dimmi\s+quanto\s+fa|fa\s+il\s+conto\s+di|fammi\s+il\s+conto\s+di)\s+/i, '')
     .replace(/[?!.,]+$/g, '')
     .replace(/\bmezzo\s+milione\b/g, '500000')

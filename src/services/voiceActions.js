@@ -1,4 +1,4 @@
-import { PermissionFlagsBits } from 'discord.js';
+import { AttachmentBuilder, PermissionFlagsBits } from 'discord.js';
 import { ALL_DISTRICTS_CHOICES } from '../data/robrunData.js';
 import { summarizeRecentGuildActivity } from './chatSummaryService.js';
 import {
@@ -8,9 +8,12 @@ import {
   findRelativeVoiceChannel,
 } from './discordFuzzy.js';
 import { sendDirectMessage } from './dmService.js';
+import { analyzeEnemyIntel, recordEnemySighting } from './enemyIntelService.js';
+import { normalizeItalianNumbers } from './italianNumbers.js';
 import { normalizeNeapolitanToItalian } from './neapolitanService.js';
 import { pickQuizQuestion } from './quizService.js';
 import { parseSpokenReminder } from './reminderParser.js';
+import { renderTacticalMapPng } from './tacticalMapService.js';
 import { resolveTargetLanguage, translateText } from './translateService.js';
 import { buildSosMessagePayload } from '../utils/embeds.js';
 
@@ -70,7 +73,7 @@ export function transformMessageForRecipient(rawMsg) {
 }
 
 function fixGluedVoiceWords(text) {
-  return normalizeNeapolitanToItalian(String(text ?? ''))
+  return normalizeItalianNumbers(normalizeNeapolitanToItalian(String(text ?? '')))
     .replace(/\binvocale\b/gi, 'in vocale')
     .replace(/\bnelcanale\b/gi, 'nel canale')
     .replace(/\bnellavocale\b/gi, 'nella vocale')
@@ -112,7 +115,7 @@ function parseQty(raw) {
   return SMALL_NUM_WORDS[s] ?? null;
 }
 
-const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|raduna|riunisci|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad)|di\s+(?:a|ad)|dì\s+(?:a|ad)|vai\s+a\s+dire|manda\s+a\s+dire|avvisa|comunica|riferisci|scrivi\s+in\s+privato|manda\s+un\s+dm|chiedi\s+(?:a|ad|in|nel|nella)|chiudi\s+(?:la|il)|blocca\s+(?:la|il)|riapri\s+(?:la|il)|sblocca\s+(?:la|il)|traduci\s+in|ricordami|metti\s+(?:un\s+)?timer)\b/i;
+const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|raduna|riunisci|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad)|di\s+(?:a|ad)|dì\s+(?:a|ad)|vai\s+a\s+dire|manda\s+a\s+dire|avvisa|comunica|riferisci|scrivi\s+in\s+privato|manda\s+un\s+dm|chiedi\s+(?:a|ad|in|nel|nella)|chiudi\s+(?:la|il)|blocca\s+(?:la|il)|riapri\s+(?:la|il)|sblocca\s+(?:la|il)|traduci\s+in|ricordami|metti\s+(?:un\s+)?timer|registra\s+(?:il\s+)?briefing|inizia\s+(?:il\s+)?briefing|fine\s+briefing|stampa\s+(?:il\s+)?verbale|debrief|salva\s+(?:la\s+|questa\s+)?perla|imita|rispondi\s+come\s+farebbe|ascolta\s+tutti\s+e\s+(?:due|2)|fai\s+da\s+arbitro|segna\s+base|mostra\s+(?:la\s+)?mappa|abbiamo\s+avvistato)\b/i;
 
 export function looksLikeVoiceAction(rawQuery) {
   const q = fixGluedVoiceWords(String(rawQuery ?? '').trim());
@@ -289,6 +292,74 @@ export function parseVoiceAction(rawQuery) {
     }
   }
 
+  // P0. Cross-channel situational awareness (#2)
+  const radarRel = q.match(/^(?:che|cosa)\s+(?:stanno\s+facendo|succede|dicono)\s+(?:nel|in|al)\s+canale\s+(sotto|sopra)$/i);
+  if (radarRel) {
+    return { type: 'channel_radar', channelName: null, direction: radarRel[1].toLowerCase() === 'sopra' ? 'above' : 'below' };
+  }
+  const radarCh = q.match(/^(?:che|cosa)\s+(?:stanno\s+facendo|succede|dicono)\s+(?:in|nel|nella)\s+(.+)$/i);
+  if (radarCh) {
+    return { type: 'channel_radar', channelName: radarCh[1].trim(), direction: null };
+  }
+
+  // P1. Briefing Secretary (#4)
+  if (/\b(?:inizia|avvia|registra)\s+(?:il\s+)?briefing\b/i.test(q)) {
+    return { type: 'briefing_control', op: 'start' };
+  }
+  if (/\b(?:fine|ferma|chiudi|termina)\s+(?:il\s+)?briefing\b|\bstampa\s+(?:il\s+)?verbale\b/i.test(q)) {
+    return { type: 'briefing_control', op: 'stop' };
+  }
+
+  // P2. AI Dispute Arbiter (#10)
+  if (/\b(?:ascolta\s+tutti\s+e\s+(?:due|2)|fai\s+da\s+arbitro|arbitra|decidi\s+chi\s+ha\s+ragione|chi\s+merita\s+il\s+loot)\b/i.test(q)) {
+    return { type: 'arbiter_start' };
+  }
+
+  // P3. Tactical Debrief / Living Error Memory (#11)
+  const debriefSave = q.match(/^debrief\s+([^:]+?)[:\s-]+(.+)$/i);
+  if (debriefSave) {
+    return { type: 'debrief_save', topicLabel: debriefSave[1].trim(), lessonText: debriefSave[2].trim() };
+  }
+  if (/\b(?:quali\s+sono\s+i\s+debrief|leggi\s+i\s+debrief|errori\s+passati)\b/i.test(q)) {
+    return { type: 'debrief_list', topicLabel: '' };
+  }
+
+  // P4. Member Quotes & Imitation (#12)
+  const quoteSave = q.match(/^(?:salva\s+(?:la|questa)\s+(?:perla|frase|citazione)\s+di|segna\s+la\s+frase\s+di)\s+([^:]+?)[:\s]+(.+)$/i);
+  if (quoteSave) {
+    return { type: 'quote_save', targetName: cleanTarget(quoteSave[1]), quoteText: quoteSave[2].trim() };
+  }
+  const imitateMatch = q.match(/^(?:rispondi\s+come\s+farebbe|parla\s+come|imita)\s+([^:]+?)(?:[:\s]+(.+))?$/i);
+  if (imitateMatch) {
+    return { type: 'imitate_member', targetName: cleanTarget(imitateMatch[1]), prompt: (imitateMatch[2] || '').trim() };
+  }
+
+  // P5. Dynamic Tactical Map Pins & Show (#6)
+  const pinMatch = q.match(/^segna\s+(?:la\s+)?base\s+(nemica|alleata|nostra|napl)(?:\s+dei|\s+di)?\s+(.+?)\s+(?:a|in)\s+([a-z0-9' ]+?)(?:\s+plot\s*([a-z0-9-]+))?$/i);
+  if (pinMatch) {
+    const isAlly = /alleata|nostra|napl/i.test(pinMatch[1]);
+    return {
+      type: 'map_pin_add',
+      kind: isAlly ? 'ally' : 'enemy',
+      label: pinMatch[2].trim(),
+      district: pinMatch[3].trim(),
+      plot: pinMatch[4]?.trim() || null,
+    };
+  }
+  if (/\b(?:mostra|apri|genera|fai\s+vedere)\s+(?:la\s+)?mappa(?:\s+tattica)?\b/i.test(q)) {
+    return { type: 'map_show' };
+  }
+
+  // P6. Enemy Clan Sightings & Intel (#8)
+  const sightMatch = q.match(/^(?:abbiamo\s+avvistato|avvistato|avvistati|visti|ho\s+visto)\s+(?:il\s+clan\s+|i\s+|gli\s+|le\s+)?(.+?)\s+(?:a|in)\s+([a-z0-9' ]+)$/i);
+  if (sightMatch) {
+    return { type: 'enemy_sighting', clanName: sightMatch[1].trim(), district: sightMatch[2].trim(), notes: null };
+  }
+  const intelMatch = q.match(/^(?:a\s+che\s+ora\s+(?:giocano|stanno\s+online|attaccano)|orari\s+(?:del\s+clan|dei|di)|quando\s+sono\s+offline)\s+(?:il\s+clan\s+|i\s+|gli\s+|le\s+)?([a-z0-9' ]+)$/i);
+  if (intelMatch) {
+    return { type: 'enemy_intel', clanName: intelMatch[1].trim() };
+  }
+
   // P. Mass Move / Squad Rally
   const massMove = q.match(/^(?:porta|riunisci|raduna|sposta)\s+tutti(?:\s+i\s+([a-z0-9]+))?\s+(qui|nel\s+canale\s+.+|in\s+.+)$/i);
   if (massMove) {
@@ -400,6 +471,7 @@ export async function executeVoiceAction(
     deliverVoiceMessageFn,
     broadcastVoiceFn = null,
     startIntercomFn = null,
+    summarizeChannelFn = null,
     replyInNeapolitan = false,
   },
 ) {
@@ -483,13 +555,14 @@ export async function executeVoiceAction(
 
     const spokenAlarm = `Allarme raid a ${matchedDistrict}${action.plot ? `, plot ${action.plot}` : ''}! Tutti online corrano in difesa!`;
     if (typeof broadcastVoiceFn === 'function') {
-      broadcastVoiceFn({ guildId: guild.id, text: spokenAlarm, forceVoice: true });
+      broadcastVoiceFn({ guildId: guild.id, text: spokenAlarm, forceVoice: true, effect: 'radio' });
     }
     return {
       ok: true,
       title: `🚨 SOS Raid — ${matchedDistrict}`,
       message: `SOS lanciato a ${matchedDistrict}${action.plot ? ` (${action.plot})` : ''} e segnalato in tutti i canali vocali!`,
       forceVoice: true,
+      effect: 'radio',
     };
   }
 
@@ -724,6 +797,156 @@ export async function executeVoiceAction(
       title: 'Promemoria salvato',
       message: `Perfetto! Ti ricordo tra ${action.label}: ${action.text}.`,
     };
+  }
+
+  // P0. Cross-channel situational awareness (#2)
+  if (action.type === 'channel_radar') {
+    let destChannel = null;
+    if (action.direction) {
+      destChannel = findRelativeVoiceChannel(guild, currentVoiceChannelId, action.direction);
+    } else if (action.channelName) {
+      destChannel = findBestVoiceChannel(guild, action.channelName);
+    }
+    if (!destChannel) {
+      return { ok: false, title: 'Canale non trovato', message: 'Non trovo quel canale vocale.' };
+    }
+    if (typeof summarizeChannelFn !== 'function') {
+      return { ok: false, title: 'Radar non disponibile', message: 'Radar cross-channel non attivo.' };
+    }
+    const recap = await summarizeChannelFn({ guildId: guild.id, targetVoiceChannelId: destChannel.id, config });
+    return { ok: true, title: `Radar — ${destChannel.name}`, message: recap };
+  }
+
+  // P1. Briefing Secretary (#4)
+  if (action.type === 'briefing_control') {
+    return {
+      ok: true,
+      title: action.op === 'start' ? 'Verbale Briefing Avviato' : 'Verbale Briefing Chiuso',
+      message: action.op === 'start'
+        ? 'Sto registrando il briefing! Quando avete finito di\' "Napoletano, fine briefing" e pubblico il piano d\'azione.'
+        : 'Elaboro il piano d\'azione dal briefing registrato!',
+      briefingOp: action.op,
+    };
+  }
+
+  // P2. AI Dispute Arbiter (#10)
+  if (action.type === 'arbiter_start') {
+    return {
+      ok: true,
+      title: 'Arbitro NAPL Attivo',
+      message: 'Ok, faccio da arbitro! Parli il primo giocatore, poi il secondo: tra 35 secondi emetto il verdetto.',
+      startArbiter: true,
+    };
+  }
+
+  // P3. Tactical Debrief (#11)
+  if (action.type === 'debrief_save') {
+    db.addTacticalLesson({
+      guildId: guild.id,
+      topicKey: action.topicLabel.toLowerCase(),
+      topicLabel: action.topicLabel,
+      lessonText: action.lessonText,
+      createdBy: callerMember?.id || null,
+    });
+    return { ok: true, title: `Debrief salvato — ${action.topicLabel}`, message: `Segnato nel manuale NAPL per ${action.topicLabel}: ${action.lessonText}.` };
+  }
+  if (action.type === 'debrief_list') {
+    const list = db.listTacticalLessons(guild.id, action.topicLabel ? action.topicLabel.toLowerCase() : null, 5);
+    if (list.length === 0) return { ok: true, title: 'Debrief NAPL', message: 'Non ho ancora debrief salvati.' };
+    return { ok: true, title: 'Debrief NAPL', message: list.map((l) => `${l.topic_label}: ${l.lesson_text}`).join('. ') };
+  }
+
+  // P4. Quotes & Style Imitation (#12)
+  if (action.type === 'quote_save') {
+    const target = await findBestMember(guild, action.targetName, { db, preferVoice: true });
+    if (!target) return { ok: false, title: 'Membro non trovato', message: `Non trovo nessuno simile a "${action.targetName}".` };
+    db.addMemberQuote({ guildId: guild.id, userId: target.id, quoteText: action.quoteText, createdBy: callerMember?.id || null });
+    return { ok: true, title: 'Perla salvata', message: `Perla di ${target.displayName} salvata nella bacheca NAPL!` };
+  }
+  if (action.type === 'imitate_member') {
+    const target = await findBestMember(guild, action.targetName, { db, preferVoice: true });
+    if (!target) return { ok: false, title: 'Membro non trovato', message: `Non trovo nessuno simile a "${action.targetName}".` };
+    const quotes = db.listMemberQuotes(guild.id, target.id, 8).map((q) => q.quote_text);
+    if (quotes.length === 0) {
+      return { ok: true, title: `Imitazione ${target.displayName}`, message: `Non ho ancora frasi salvate di ${target.displayName}. Di' "salva questa perla di ${target.displayName}:"!` };
+    }
+    if (config?.groqApiKey && action.prompt) {
+      try {
+        const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.groqApiKey}` },
+          body: JSON.stringify({
+            model: 'qwen/qwen3.8-27b',
+            messages: [
+              { role: 'system', content: `Imita in modo simpatico e breve (max 2 frasi) lo stile di ${target.displayName}, basandoti su queste sue frasi tipiche: ${quotes.map((x) => `"${x}"`).join(' | ')}.` },
+              { role: 'user', content: action.prompt },
+            ],
+            temperature: 0.7,
+            max_tokens: 95,
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (res.ok) {
+          const data = await res.json();
+          const text = data?.choices?.[0]?.message?.content?.trim();
+          if (text) return { ok: true, title: `Come farebbe ${target.displayName}`, message: text };
+        }
+      } catch {
+        // Fallback below
+      }
+    }
+    return { ok: true, title: `Perla di ${target.displayName}`, message: `Come dice sempre ${target.displayName}: ${quotes[0]}.` };
+  }
+
+  // P5. Dynamic Tactical Map (#6)
+  if (action.type === 'map_pin_add') {
+    const matchedDist = ALL_DISTRICTS_CHOICES.find((d) => d.toLowerCase().includes(action.district.toLowerCase())) || action.district;
+    db.addMapPin({
+      guildId: guild.id,
+      kind: action.kind,
+      label: action.label,
+      district: matchedDist,
+      plot: action.plot,
+      createdBy: callerMember?.id || null,
+    });
+    const png = renderTacticalMapPng({ db, guildId: guild.id });
+    const attachment = new AttachmentBuilder(png, { name: 'napl-tactical-map.png' });
+    return {
+      ok: true,
+      title: `Mappa Tattica — Pin Aggiunto`,
+      message: `Segnata base ${action.kind === 'ally' ? 'NAPL' : 'nemica'} ${action.label} a ${matchedDist}${action.plot ? `, plot ${action.plot}` : ''}. Mappa aggiornata in chat!`,
+      files: [attachment],
+    };
+  }
+  if (action.type === 'map_show') {
+    const png = renderTacticalMapPng({ db, guildId: guild.id });
+    const pins = db.listMapPins(guild.id);
+    const attachment = new AttachmentBuilder(png, { name: 'napl-tactical-map.png' });
+    return {
+      ok: true,
+      title: 'Mappa Tattica Clan NAPL',
+      message: `Ecco la mappa in chat: ${pins.length} pin totali (${pins.filter((p) => p.kind === 'enemy').length} nemici, ${pins.filter((p) => p.kind === 'ally').length} NAPL).`,
+      files: [attachment],
+    };
+  }
+
+  // P6. Enemy Clan Intelligence (#8)
+  if (action.type === 'enemy_sighting') {
+    const matchedDist = ALL_DISTRICTS_CHOICES.find((d) => d.toLowerCase().includes(action.district.toLowerCase())) || action.district;
+    recordEnemySighting({
+      db,
+      guildId: guild.id,
+      clanName: action.clanName,
+      district: matchedDist,
+      notes: action.notes,
+      reportedBy: callerMember?.id || null,
+      timeZone: config?.timezone || 'Europe/Rome',
+    });
+    return { ok: true, title: 'Avvistamento registrato', message: `Segnato avvistamento di ${action.clanName} a ${matchedDist} con orario attuale.` };
+  }
+  if (action.type === 'enemy_intel') {
+    const intel = analyzeEnemyIntel({ db, guildId: guild.id, clanName: action.clanName });
+    return { ok: true, title: `Intelligence — ${action.clanName}`, message: intel.summary };
   }
 
   // P. Mass Move / Squad Rally

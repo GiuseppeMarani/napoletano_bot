@@ -1,7 +1,10 @@
-import { MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
+import { AttachmentBuilder, MessageFlags, PermissionFlagsBits, SlashCommandBuilder } from 'discord.js';
+import { ALL_DISTRICTS_CHOICES } from '../data/robrunData.js';
 import { captureGuildSnapshot } from '../services/antiNukeService.js';
+import { analyzeEnemyIntel, recordEnemySighting } from '../services/enemyIntelService.js';
 import { checkItemStatDiffs, fetchRobRunNewsAndVideos, getLatestPatchSummary } from '../services/monitorService.js';
 import { parseSpokenReminder } from '../services/reminderParser.js';
+import { renderTacticalMapPng } from '../services/tacticalMapService.js';
 import { COLORS, createBaseEmbed, truncate } from '../utils/embeds.js';
 
 export const data = new SlashCommandBuilder()
@@ -53,6 +56,39 @@ export const data = new SlashCommandBuilder()
     sub
       .setName('snapshot')
       .setDescription('Salva uno snapshot di backup di canali e ruoli (Anti-Nuke)'),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('mappa')
+      .setDescription('Genera la mappa tattica PNG del clan (puoi aggiungere un pin)')
+      .addStringOption((opt) => opt.setName('tipo').setDescription('Tipo pin').addChoices(
+        { name: 'Base Nemica', value: 'enemy' },
+        { name: 'Base NAPL', value: 'ally' },
+      ))
+      .addStringOption((opt) => opt.setName('nome').setDescription('Etichetta base / clan'))
+      .addStringOption((opt) => opt.setName('distretto').setDescription('Distretto').addChoices(...ALL_DISTRICTS_CHOICES.map((d) => ({ name: d, value: d }))))
+      .addStringOption((opt) => opt.setName('plot').setDescription('Numero plot opzionale')),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('nemici')
+      .setDescription('Registra un avvistamento nemico o consulta orari di picco/offline')
+      .addStringOption((opt) => opt.setName('clan').setDescription('Nome clan nemico').setRequired(true))
+      .addStringOption((opt) => opt.setName('distretto').setDescription('Se fornito, registra un nuovo avvistamento in questo distretto').addChoices(...ALL_DISTRICTS_CHOICES.map((d) => ({ name: d, value: d })))),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('debrief')
+      .setDescription('Salva o leggi le lezioni tattiche / errori passati del clan')
+      .addStringOption((opt) => opt.setName('argomento').setDescription('Es. Banca, Grand Hotel, Highlands'))
+      .addStringOption((opt) => opt.setName('lezione').setDescription('Errore da non ripetere (lascia vuoto per leggere)')),
+  )
+  .addSubcommand((sub) =>
+    sub
+      .setName('perle')
+      .setDescription('Salva o leggi le citazioni storiche dei membri del clan')
+      .addUserOption((opt) => opt.setName('utente').setDescription('Autore della frase'))
+      .addStringOption((opt) => opt.setName('frase').setDescription('Tormentone o citazione da salvare')),
   );
 
 export async function execute(interaction, { db, config }) {
@@ -220,5 +256,109 @@ export async function execute(interaction, { db, config }) {
       content: `🛡️ Snapshot salvato: **${snap.channelCount}** canali e **${snap.roleCount}** ruoli registrati per Anti-Nuke.`,
       flags: MessageFlags.Ephemeral,
     });
+    return;
+  }
+
+  if (sub === 'mappa') {
+    const tipo = interaction.options.getString('tipo');
+    const nome = interaction.options.getString('nome');
+    const distretto = interaction.options.getString('distretto');
+    const plot = interaction.options.getString('plot');
+
+    if (tipo && nome && distretto) {
+      db.addMapPin({
+        guildId: interaction.guildId,
+        kind: tipo,
+        label: nome,
+        district: distretto,
+        plot,
+        createdBy: interaction.user.id,
+      });
+    }
+
+    const png = renderTacticalMapPng({ db, guildId: interaction.guildId });
+    const attachment = new AttachmentBuilder(png, { name: 'napl-tactical-map.png' });
+    const pins = db.listMapPins(interaction.guildId);
+    const embed = createBaseEmbed(settings.style, COLORS.napl)
+      .setTitle('🗺️ Mappa Tattica Clan NAPL — ROB RUN')
+      .setDescription(
+        tipo && nome && distretto
+          ? `✅ Pin aggiunto: **${nome}** (${tipo === 'ally' ? 'NAPL' : 'Nemica'}) a **${distretto}**${plot ? ` (${plot})` : ''}.`
+          : `Pin registrati: **${pins.length}** (${pins.filter((p) => p.kind === 'enemy').length} nemici, ${pins.filter((p) => p.kind === 'ally').length} NAPL).`,
+      )
+      .setImage('attachment://napl-tactical-map.png');
+    await interaction.reply({ embeds: [embed], files: [attachment] });
+    return;
+  }
+
+  if (sub === 'nemici') {
+    const clan = interaction.options.getString('clan', true);
+    const distretto = interaction.options.getString('distretto');
+    if (distretto) {
+      recordEnemySighting({
+        db,
+        guildId: interaction.guildId,
+        clanName: clan,
+        district: distretto,
+        reportedBy: interaction.user.id,
+        timeZone: config.timezone,
+      });
+    }
+    const intel = analyzeEnemyIntel({ db, guildId: interaction.guildId, clanName: clan });
+    const embed = createBaseEmbed(settings.style, COLORS.war)
+      .setTitle(`🕵️ Intelligence Clan — ${clan}`)
+      .setDescription(intel.summary);
+    await interaction.reply({ embeds: [embed] });
+    return;
+  }
+
+  if (sub === 'debrief') {
+    const arg = interaction.options.getString('argomento');
+    const lezione = interaction.options.getString('lezione');
+    if (arg && lezione) {
+      db.addTacticalLesson({
+        guildId: interaction.guildId,
+        topicKey: arg.toLowerCase(),
+        topicLabel: arg,
+        lessonText: lezione,
+        createdBy: interaction.user.id,
+      });
+      await interaction.reply({ content: `📝 Debrief salvato su **${arg}**: ${lezione}` });
+      return;
+    }
+    const list = db.listTacticalLessons(interaction.guildId, arg ? arg.toLowerCase() : null, 10);
+    const embed = createBaseEmbed(settings.style, COLORS.info)
+      .setTitle('📝 Manuale Tattico / Debrief Clan NAPL')
+      .setDescription(
+        list.length === 0
+          ? 'Nessun debrief salvato ancora.'
+          : list.map((l) => `• **${l.topic_label}:** ${l.lesson_text}`).join('\n'),
+      );
+    await interaction.reply({ embeds: [embed] });
+    return;
+  }
+
+  if (sub === 'perle') {
+    const user = interaction.options.getUser('utente');
+    const frase = interaction.options.getString('frase');
+    if (user && frase) {
+      db.addMemberQuote({
+        guildId: interaction.guildId,
+        userId: user.id,
+        quoteText: frase,
+        createdBy: interaction.user.id,
+      });
+      await interaction.reply({ content: `💬 Perla salvata di <@${user.id}>: *"${frase}"*` });
+      return;
+    }
+    const list = db.listMemberQuotes(interaction.guildId, user?.id ?? null, 10);
+    const embed = createBaseEmbed(settings.style, COLORS.napl)
+      .setTitle('💬 Bacheca Perle & Tormentoni NAPL')
+      .setDescription(
+        list.length === 0
+          ? 'Nessuna perla salvata ancora.'
+          : list.map((q) => `• <@${q.user_id}>: *"${q.quote_text}"*`).join('\n'),
+      );
+    await interaction.reply({ embeds: [embed] });
   }
 }

@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { PassThrough } from 'node:stream';
 import { createAudioResource, StreamType } from '@discordjs/voice';
 import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import ffmpegPath from 'ffmpeg-static';
@@ -139,20 +140,36 @@ export function warmUpTts(voiceName = DEFAULT_TTS_VOICE) {
     });
 }
 
-function spawnFfmpegMp3Stream() {
+const RADIO_FILTER = 'highpass=f=350,lowpass=f=2800,acrusher=level_in=1:level_out=1:bits=10:mode=log:aa=1,compand=attacks=0:points=-80/-80|-20/-12|0/-6,volume=1.35';
+
+function buildRadioBeepPcm(freq = 1150, durationMs = 55) {
+  const sampleRate = 48000;
+  const frames = Math.floor((sampleRate * durationMs) / 1000);
+  const buf = Buffer.alloc(frames * 4);
+  for (let i = 0; i < frames; i++) {
+    const env = Math.min(1, i / 120, (frames - i) / 120);
+    const val = Math.round(Math.sin((2 * Math.PI * freq * i) / sampleRate) * 7500 * env);
+    buf.writeInt16LE(val, i * 4);
+    buf.writeInt16LE(val, i * 4 + 2);
+  }
+  return buf;
+}
+
+const RADIO_BEEP_PCM = buildRadioBeepPcm();
+
+function spawnFfmpegMp3Stream({ effect = 'normal' } = {}) {
   if (!ffmpegPath) {
     throw new Error('ffmpeg-static non disponibile per la conversione audio.');
   }
+  const args = ['-loglevel', 'quiet', '-i', 'pipe:0'];
+  if (effect === 'radio') {
+    args.push('-af', RADIO_FILTER);
+  }
+  args.push('-f', 's16le', '-ar', '48000', '-ac', '2', 'pipe:1');
+
   const ffmpeg = spawn(
     ffmpegPath,
-    [
-      '-loglevel', 'quiet',
-      '-i', 'pipe:0',
-      '-f', 's16le',
-      '-ar', '48000',
-      '-ac', '2',
-      'pipe:1',
-    ],
+    args,
     { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true },
   );
 
@@ -169,7 +186,15 @@ function spawnFfmpegMp3Stream() {
     // Ignore EPIPE if stream terminates early
   });
 
-  return { ffmpeg, killFfmpeg };
+  if (effect === 'radio') {
+    const out = new PassThrough();
+    out.write(RADIO_BEEP_PCM);
+    ffmpeg.stdout.pipe(out);
+    out.once('close', killFfmpeg);
+    return { ffmpeg, outputStream: out, killFfmpeg };
+  }
+
+  return { ffmpeg, outputStream: ffmpeg.stdout, killFfmpeg };
 }
 
 function storeTtsCache(cacheKey, buffer) {
@@ -308,7 +333,7 @@ async function openEdgeStreamFirstChunk(resolvedVoice, clean, resolvedRate, forc
   });
 }
 
-export async function synthesizeEdgeStreamingResource(text, voiceName = DEFAULT_TTS_VOICE, rate = '+0%') {
+export async function synthesizeEdgeStreamingResource(text, voiceName = DEFAULT_TTS_VOICE, rate = '+0%', { effect = 'normal' } = {}) {
   const clean = cleanSpeechText(text, 560);
   if (!clean) throw new Error('Testo vuoto per TTS neurale.');
 
@@ -317,11 +342,11 @@ export async function synthesizeEdgeStreamingResource(text, voiceName = DEFAULT_
   const cacheKey = `${resolvedVoice}:${resolvedRate}:${clean}`;
   const cached = ttsMp3Cache.get(cacheKey);
   if (cached) {
-    return createMp3AudioResource([cached]);
+    return createMp3AudioResource([cached], { effect });
   }
 
   const { entry, audioStream, firstChunk } = await openEdgeStreamFirstChunk(resolvedVoice, clean, resolvedRate);
-  const { ffmpeg, killFfmpeg } = spawnFfmpegMp3Stream();
+  const { ffmpeg, outputStream, killFfmpeg } = spawnFfmpegMp3Stream({ effect });
   const chunks = [firstChunk];
   let closed = false;
 
@@ -367,7 +392,7 @@ export async function synthesizeEdgeStreamingResource(text, voiceName = DEFAULT_
     killFfmpeg();
   };
 
-  return createAudioResource(ffmpeg.stdout, {
+  return createAudioResource(outputStream, {
     inputType: StreamType.Raw,
     metadata: { ffmpegPid: ffmpeg.pid, kill: killAll },
   });
@@ -393,26 +418,26 @@ export async function fetchTtsMp3Buffers(text) {
   return buffers;
 }
 
-export function createMp3AudioResource(mp3Buffers) {
+export function createMp3AudioResource(mp3Buffers, { effect = 'normal' } = {}) {
   const combined = Buffer.concat(mp3Buffers);
-  const { ffmpeg, killFfmpeg } = spawnFfmpegMp3Stream();
+  const { ffmpeg, outputStream, killFfmpeg } = spawnFfmpegMp3Stream({ effect });
   ffmpeg.stdin.end(combined);
 
-  return createAudioResource(ffmpeg.stdout, {
+  return createAudioResource(outputStream, {
     inputType: StreamType.Raw,
     metadata: { ffmpegPid: ffmpeg.pid, kill: killFfmpeg },
   });
 }
 
-export async function synthesizeVoiceResource(text, voiceName = DEFAULT_TTS_VOICE, rate = '+0%') {
+export async function synthesizeVoiceResource(text, voiceName = DEFAULT_TTS_VOICE, rate = '+0%', { effect = 'normal' } = {}) {
   try {
-    return await synthesizeEdgeStreamingResource(text, voiceName, rate);
+    return await synthesizeEdgeStreamingResource(text, voiceName, rate, { effect });
   } catch (err) {
     console.warn(`[tts] Edge Neural TTS non disponibile (${err.message}), passo al fallback Google TTS.`);
     const fallbackBuffers = await fetchTtsMp3Buffers(text);
     if (fallbackBuffers.length === 0) {
       throw new Error('Testo vuoto per TTS.');
     }
-    return createMp3AudioResource(fallbackBuffers);
+    return createMp3AudioResource(fallbackBuffers, { effect });
   }
 }

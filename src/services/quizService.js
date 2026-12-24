@@ -1,3 +1,5 @@
+import { normalizeItalianNumbers } from './italianNumbers.js';
+
 export const QUIZ_QUESTIONS = [
   { id: 'dec_sec', q: 'Quanti secondi impiega un singolo decoder per essere installato?', a: '12 secondi', accepted: ['12', 'dodici'] },
   { id: 'exotic_fuse', q: 'Quanti punti difesa aggiunge un fusibile Exotic rosso per slot?', a: '+20 punti', accepted: ['20', 'venti'] },
@@ -49,7 +51,7 @@ const SPOKEN_NUM_MAP = [
 ];
 
 function normalizeQuizText(text) {
-  let out = String(text ?? '')
+  let out = normalizeItalianNumbers(String(text ?? ''))
     .normalize('NFD')
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
