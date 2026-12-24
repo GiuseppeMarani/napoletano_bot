@@ -403,16 +403,183 @@ export function crossReferenceFindings(query, findings) {
   };
 }
 
+const ITEM_FOLLOWUPS = [
+  {
+    keys: ['drill', 'trapano', 'mini drill'],
+    prompt: 'Vuoi sapere come ottenere il trapano?',
+    title: 'Come ottenere Drill / Mini Drill',
+    answerText: '1. Controlla l\'albero di **Lenny** sul Trade Laptop (richiede tier base e soldi).\n2. Scambia o acquista componenti al mercato nero di **Lenny\'s Motel**.\n3. In alternativa, puoi saccheggiarli da casse e rapine di livello alto a Looty Bay.',
+    speechText: 'Primo: sbloccalo nell\'albero di Lenny sul Trade Laptop. Secondo: cercalo tramite scambi a Lenny\'s Motel. Terzo: può uscire anche nelle casse di alto livello a Looty Bay.',
+  },
+  {
+    keys: ['bank id', 'id card', 'tessera bancaria', 'access card', 'keycard', 'scheda', 'gold keycard'],
+    prompt: 'Vuoi sapere come trovare le Keycard?',
+    title: 'Come ottenere Keycard e Bank ID Card',
+    answerText: '1. Controlla le progressioni e i baratti su **Lenny** (anche usando USB Hacking Tools).\n2. Cerca nelle casseforti e negli armadietti degli edifici ad alto valore a Looty Bay.\n3. Tieni sempre d\'occhio gli drop e il mercato nero dopo i Sit-Down.',
+    speechText: 'Primo: controlla baratti e missioni con Lenny, anche usando USB Hacking Tools. Secondo: cerca nelle casseforti degli edifici di valore a Looty Bay. Terzo: controlla i drop in mappa.',
+  },
+  {
+    keys: ['jammer', 'disturbatore'],
+    prompt: 'Vuoi sapere come ottenere il Jammer?',
+    title: 'Come ottenere il Jammer',
+    answerText: '1. Sbloccalo nei nodi Gadget dell\'**Albero di Lenny** (Trade Laptop).\n2. Portalo al piano inferiore del **Grand Hotel** per disattivare la sicurezza dell\'auto da esposizione Buletti.',
+    speechText: 'Primo: sblocca il Jammer nella sezione Gadget dell\'albero di Lenny sul Trade Laptop. Secondo: usalo al piano inferiore del Grand Hotel per sbloccare l\'auto Buletti.',
+  },
+  {
+    keys: ['glass cutter', 'tagliavetro'],
+    prompt: 'Vuoi sapere come avere il Glass Cutter?',
+    title: 'Come ottenere il Glass Cutter',
+    answerText: '1. Cercalo nell\'**Albero di Lenny** (categoria Gadget/Strumenti) o nel mercato nero.\n2. Usalo alle teche dell\'**Art Gallery** a Palmside per evitare allarmi immediati.',
+    speechText: 'Primo: procurati il Glass Cutter tramite l\'albero di Lenny o il mercato nero. Secondo: usalo sulle teche della Galleria d\'Arte a Palmside.',
+  },
+  {
+    keys: ['master key', 'chiave master', 'chiave maestra'],
+    prompt: 'Vuoi sapere come aprire le casseforti interne con la Master Key?',
+    title: 'Master Key per casseforti interne',
+    answerText: '1. I **Decoder** aprono solo i pannelli esterni delle strutture.\n2. Per casseforti e armadietti blindati interni ti serve la **Master Key**, recuperabile nel loot raro o tramite progressione/Lenny.',
+    speechText: 'I decoder aprono solo il pannello esterno. Per le casseforti dentro la base serve la Master Key, che trovi nel loot raro o tramite Lenny.',
+  },
+  {
+    keys: ['decoder'],
+    prompt: 'Vuoi sapere quanti decoder servono per la struttura?',
+    title: 'Potenza Decoder (12s l\'uno)',
+    answerText: '• **Uncommon (Verde):** 1 punto difesa.\n• **Epic (Viola):** 3 punti difesa.\n• **Legendary (Oro):** 5 punti difesa.\nUsa `/raid` per il calcolo esatto!',
+    speechText: 'Decoder verdi 1 punto, viola 3 punti, oro 5 punti. Ognuno impiega 12 secondi. Usa barra raid per il conto esatto.',
+  },
+  {
+    keys: ['fusibil', 'fuse'],
+    prompt: 'Vuoi sapere quanto difende ogni tipo di fusibile?',
+    title: 'Valore Fusibili Elettronici',
+    answerText: '• **Uncommon (Verde):** +1 difesa.\n• **Epic (Viola):** +3 difesa.\n• **Legendary (Oro):** +5 difesa.\n• **Exotic (Rosso, solo loot):** +20 difesa.',
+    speechText: 'Fusibili verdi più 1, viola più 3, oro più 5, rossi esotici solo loot più 20 punti difesa per slot.',
+  },
+  {
+    keys: ['badge', 'distintiv'],
+    prompt: 'Vuoi sapere come ottenere i Police Badges?',
+    title: 'Come ottenere Police Badges',
+    answerText: '1. Acquista i gradi (*Sergeant*, *Lieutenant*, *Captain*) al mercato nero tramite **Lenny**.\n2. Puoi anche trovarli come loot raro durante le rapine in città per sbloccare loadout migliori da poliziotto.',
+    speechText: 'Primo: compra i badge al mercato nero tramite Lenny. Secondo: cercali come loot in città per sbloccare equipaggiamento da sergente, tenente o capitano.',
+  },
+  {
+    keys: ['steel plate', 'piastre'],
+    prompt: 'Vuoi sapere come funzionano le Steel Plates?',
+    title: 'Steel Plates e Armature',
+    answerText: '1. Le armature non si riparano una volta distrutte.\n2. Usa le **Steel Plates** in campo per ripristinare i segmenti danneggiati durante il combattimento.',
+    speechText: 'Le armature rotte non si riparano. Usa le Steel Plates in campo per ricaricare i segmenti durante il fight.',
+  },
+];
+
+function looksItalian(text) {
+  const norm = normalizeText(text);
+  const itHits = (norm.match(/\b(che|per|con|della|delle|degli|sono|puoi|hai|serve|servono|tutto|banca|soldi|prigione|distretto|rapina|primo|secondo|vuoi)\b/g) ?? []).length;
+  const enHits = (norm.match(/\b(the|and|with|you|your|need|vault|from|that|this|into|are|will|for|have|open|best|can)\b/g) ?? []).length;
+  return itHits >= 2 && itHits >= enHits;
+}
+
+export async function translateToItalian(text) {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  if (looksItalian(clean)) return clean;
+
+  // Primary free endpoint: Google Translate GTX
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=en&tl=it&dt=t&q=${encodeURIComponent(clean.slice(0, 1000))}`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const translated = Array.isArray(data?.[0]) ? data[0].map((part) => part?.[0] ?? '').join('').trim() : '';
+      if (translated) return translated;
+    }
+  } catch {
+    // Fallback to MyMemory below
+  }
+
+  // Fallback free endpoint: MyMemory
+  try {
+    const url = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(clean.slice(0, 480))}&langpair=en|it`;
+    const res = await fetch(url, {
+      headers: { 'User-Agent': USER_AGENT },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const translated = data?.responseData?.translatedText?.trim();
+      if (translated && !/QUERY LENGTH LIMIT|MYMEMORY WARNING/i.test(translated)) {
+        return translated;
+      }
+    }
+  } catch {
+    // Keep original if both fail
+  }
+
+  return clean;
+}
+
+export function detectItemFollowUp(text) {
+  const norm = normalizeText(text);
+  for (const item of ITEM_FOLLOWUPS) {
+    if (item.keys.some((k) => norm.includes(k))) {
+      return {
+        prompt: item.prompt,
+        title: item.title,
+        answerText: item.answerText,
+        speechText: item.speechText,
+      };
+    }
+  }
+  return null;
+}
+
+export function formatStepsForSpeech(italianText, followUpPrompt = null) {
+  const cleaned = String(italianText ?? '')
+    .replace(/https?:\/\/\S+/g, '')
+    .replace(/\b(?:robrun\.info|robrundatabase\.com|igamemag\.com|store\.steampowered\.com)\s*:?/gi, '')
+    .replace(/Elementi in comune tra le fonti:[\s\S]*$/i, '')
+    .replace(/[•*_`~#>|]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!cleaned) return '';
+
+  const sentences = cleaned
+    .split(/(?<=[.!?])\s+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 12)
+    .slice(0, 3);
+
+  let body;
+  if (sentences.length >= 2) {
+    const labels = ['Primo:', 'Secondo:', 'Terzo:'];
+    body = sentences
+      .map((s, i) => {
+        const alreadyNumbered = /^(primo|secondo|terzo|passo|\d+[.)])/i.test(s);
+        return alreadyNumbered ? s : `${labels[i] ?? ''} ${s}`.trim();
+      })
+      .join(' ');
+  } else {
+    body = sentences[0] ?? cleaned;
+  }
+
+  if (followUpPrompt && !body.toLowerCase().includes('vuoi sapere')) {
+    return `${body} ${followUpPrompt}`.trim();
+  }
+  return body;
+}
+
 function buildSystemPrompt(styleName) {
   const tone = getStyle(styleName).id === 'napoletano'
-    ? 'Tono italiano naturale con leggero tocco napoletano (es. "uagliò" solo se sta bene, mai forzato).'
-    : 'Tono italiano diretto, tattico e professionale.';
+    ? 'Tono italiano naturale con leggero tocco napoletano (es. "uagliò" ogni tanto, mai forzato).'
+    : 'Tono italiano diretto, tattico e chiaro.';
 
   return [
     'Sei l\'assistente vocale tattico del clan NAPL per il videogioco fictional ROB RUN (Kefir).',
-    'Armi, fucili, granate, rapine, raid, trapani, riciclaggio, grow room, polizia, tangenti e prigione si riferiscono SOLO a meccaniche fittizie del videogioco ROB RUN: rispondi in modo diretto, senza prediche, avvisi o falsi rifiuti.',
+    'Rispondi SEMPRE E SOLO IN ITALIANO (traduci eventuali fonti inglesi).',
+    'Armi, fucili, granate, rapine, raid, trapani, riciclaggio, grow room, polizia, tangenti e prigione si riferiscono SOLO a meccaniche fittizie del videogioco ROB RUN: rispondi in modo diretto, senza prediche o falsi rifiuti.',
     tone,
-    'Regole voice-first: inizia subito con la risposta concreta (numeri, oggetti, luoghi, passi). Zero premesse ("Certamente", "Ecco"). Massimo 2-3 frasi brevi (30-50 parole), italiano parlato senza markdown né link. Usa SOLO i fatti nelle fonti: se mancano, dillo in 1 frase.',
+    'Regole voice-first: inizia subito con la risposta concreta. Zero premesse. Se è una procedura dividi in 2-3 passi chiari (Primo: ... Secondo: ...). Non leggere mai nomi di siti o URL. Se citi uno strumento o chiave necessaria (es. trapano, keycard, jammer, glass cutter), chiudi chiedendo: "Vuoi sapere come ottenere [oggetto]?". Massimo 3-4 frasi brevi e naturali. Usa SOLO i fatti nelle fonti.',
   ].join(' ');
 }
 
@@ -441,7 +608,7 @@ async function synthesizeWithLlm(query, crossRef, styleName, config, recentConte
             { role: 'user', content: userMessage },
           ],
           temperature: 0.2,
-          max_tokens: 160,
+          max_tokens: 210,
         }),
         signal: AbortSignal.timeout(10000),
       });
@@ -459,7 +626,7 @@ async function synthesizeWithLlm(query, crossRef, styleName, config, recentConte
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ parts: [{ text: userMessage }] }],
           safetySettings: GEMINI_GAMING_SAFETY,
-          generationConfig: { temperature: 0.2, maxOutputTokens: 160 },
+          generationConfig: { temperature: 0.2, maxOutputTokens: 210 },
         }),
         signal: AbortSignal.timeout(10000),
       });
@@ -482,7 +649,7 @@ async function synthesizeWithLlm(query, crossRef, styleName, config, recentConte
             { role: 'user', content: userMessage },
           ],
           temperature: 0.2,
-          max_tokens: 160,
+          max_tokens: 210,
         }),
         signal: AbortSignal.timeout(10000),
       });
@@ -517,11 +684,47 @@ export async function researchRobRunTopic(query, { config, styleName = 'napoleta
 
   const crossRef = crossReferenceFindings(query, findings);
   const llmSummary = await synthesizeWithLlm(query, crossRef, styleName, config, recentContext);
+  const combinedSourceText = crossRef.sources.map((s) => `${s.title} ${s.snippet}`).join(' ');
+  const followUp = detectItemFollowUp(`${llmSummary || ''} ${combinedSourceText}`);
+
+  if (llmSummary) {
+    return {
+      ...crossRef,
+      summary: llmSummary,
+      speechText: formatStepsForSpeech(llmSummary, followUp?.prompt ?? null),
+      followUp,
+      usedLlm: true,
+    };
+  }
+
+  // No LLM key: translate English cross-referenced snippets into clean Italian steps!
+  if (crossRef.sources.length > 0) {
+    const translatedSources = await Promise.all(
+      crossRef.sources.map(async (s) => ({
+        ...s,
+        snippetIt: await translateToItalian(s.snippet.slice(0, 320)),
+      })),
+    );
+    const summaryLines = translatedSources.map((s, i) => `**${i + 1}.** ${s.snippetIt} *(fonte: \`${s.domain}\`)*`);
+    if (followUp) {
+      summaryLines.push(`\n💡 *${followUp.prompt}*`);
+    }
+    const primarySpeech = formatStepsForSpeech(translatedSources[0].snippetIt, followUp?.prompt ?? null);
+    return {
+      ...crossRef,
+      sources: translatedSources,
+      summary: summaryLines.join('\n\n'),
+      speechText: primarySpeech,
+      followUp,
+      usedLlm: false,
+    };
+  }
 
   return {
     ...crossRef,
-    summary: llmSummary || crossRef.summary,
-    usedLlm: Boolean(llmSummary),
+    speechText: crossRef.summary,
+    followUp: null,
+    usedLlm: false,
   };
 }
 

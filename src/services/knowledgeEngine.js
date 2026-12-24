@@ -26,15 +26,42 @@ const BUILDING_KEYWORDS = [
   { id: 'farm_fence', keys: ['farm fence', 'recinzione agricola'] },
 ];
 
-function buildQuickReply(title, text, styleName) {
+const SLANG_REPLACEMENTS = [
+  [/\b(?:acherando|akkerando|accherando|hackerando|hakerando|acherare|hakerare|accherare|akkerare)\b/g, 'hackerare raid'],
+  [/\b(?:raidare|reidare|raidando|reidando|reid|bucare|bucando|sfondare|sfondando)\b/g, 'raid'],
+  [/\b(?:bottato|botato|bottati|botati|cheater|cheaters|citer|cheattando|aimbot|wallhack|maghi)\b/g, 'cheater bottato'],
+  [/\b(?:luttare|lootare|luttando|lootando)\b/g, 'loot'],
+  [/\b(?:farmare|farmando|grindare|grindando)\b/g, 'farm soldi'],
+  [/\b(?:maxato|maxata|maxati|fullato|fullata|fullati|full max)\b/g, 'full legendary'],
+  [/\b(?:sbirri|sbirro|pula|guardie|cops)\b/g, 'polizia'],
+  [/\b(?:waip|uip|wipa|wippa)\b/g, 'wipe'],
+  [/\b(?:sitdaun|sit daun)\b/g, 'sit-down'],
+  [/\b(?:lavare|ripulire)\b/g, 'riciclare'],
+  [/\btagliavetro\b/g, 'glass cutter'],
+  [/\b(?:distintivo|distintivi)\b/g, 'badge polizia'],
+  [/\b(?:piastra|piastre|placche)\b/g, 'steel plates'],
+  [/\b(?:corazza|giubbotto)\b/g, 'armatura'],
+  [/\blambo\b/g, 'buletti grand hotel'],
+];
+
+export function normalizeItalianGamingSlang(text) {
+  let out = normalizeText(text);
+  for (const [pattern, replacement] of SLANG_REPLACEMENTS) {
+    out = out.replace(pattern, replacement);
+  }
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+function buildQuickReply(title, text, styleName, followUp = null) {
   return {
     sourceType: 'local',
     title,
-    answerText: text,
-    speechText: cleanSpeechText(text),
+    answerText: followUp ? `${text}\n\n💡 *${followUp.prompt}*` : text,
+    speechText: cleanSpeechText(followUp ? `${text} ${followUp.prompt}` : text),
     confidence: 'alta',
     confidenceLabel: `🟢 Alta (risposta istantanea${styleName === 'napoletano' ? ' NAPL' : ''})`,
     sources: [],
+    followUp,
   };
 }
 
@@ -57,7 +84,7 @@ function setCached(key, value) {
 }
 
 export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId = null } = {}) {
-  const q = normalizeText(rawQuery);
+  const q = normalizeItalianGamingSlang(rawQuery);
   if (!q) return null;
   const styleName = db && guildId ? (db.getGuildSettings(guildId).style || 'napoletano') : 'napoletano';
   const isNapl = styleName === 'napoletano';
@@ -139,6 +166,32 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
       : 'Un criminale entra in banca a Looty Bay senza trapano e chiede: accettate il bancomat?';
     return buildQuickReply('Napoletano', reply, styleName);
   }
+  if (/(cheater bottato|bottato)/.test(q)) {
+    return buildQuickReply(
+      'Player sospetto / Cheater (Bottato)',
+      'Primo: salva subito una clip e segnati il nickname esatto del player. Secondo: segnalalo in-game e apri un ticket su Kefir Helpshift o nel Discord ufficiale. Terzo: metti in banca i soldi puliti o cambia zona per non perdere il loot.',
+      styleName,
+      {
+        prompt: 'Vuoi sapere come evitare di perdere i soldi se ti uccidono?',
+        title: 'Proteggere i soldi dai cheater e dai raid',
+        answerText: '1. Ricicla sempre i contanti al **Laundering Desk**.\n2. Deposita i soldi puliti sul conto in **banca** (sono al sicuro anche se muori o ti raidano).\n3. In caso di arresto puoi pagare una tangente dal conto (max $200.000).',
+        speechText: 'Primo: ricicla i soldi al Laundering Desk. Secondo: deposita tutto in banca, così restano al sicuro anche se ti uccidono o ti raidano.',
+      },
+    );
+  }
+  if (/(hackerare raid|ci stanno.*raid|stanno.*raid|sotto attacco|difesa pannello)/.test(q) && !BUILDING_KEYWORDS.some((b) => b.keys.some((k) => q.includes(k)))) {
+    return buildQuickReply(
+      'Base sotto attacco / Hackeraggio pannello',
+      'Primo: vai subito al pannello esterno, ogni decoder impiega 12 secondi e lascia esposto chi attacca. Secondo: lancia barra sos su Discord per chiamare il clan. Terzo: se siete messi male, riciclate e mettete in banca tutto il possibile.',
+      styleName,
+      {
+        prompt: 'Vuoi sapere quanto difende ogni tipo di fusibile?',
+        title: 'Valore Fusibili Elettronici',
+        answerText: '• **Uncommon (Verde):** +1\n• **Epic (Viola):** +3\n• **Legendary (Oro):** +5\n• **Exotic (Rosso, solo loot):** +20',
+        speechText: 'Fusibili verdi più 1, viola più 3, oro più 5, rossi esotici solo loot più 20 punti difesa per slot.',
+      },
+    );
+  }
 
   // 1. Raid calculation lookup (headline-first speech)
   if (/(decoder|raid|fusibil|difes|hacker|sfond)/.test(q)) {
@@ -168,15 +221,22 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
         `• Verdi (1 pt): **${res.decoders.uncommon.count}** (${res.decoders.uncommon.duration})\n` +
         `• Viola (3 pt): **${res.decoders.epic.count}** (${res.decoders.epic.duration})\n` +
         `• Oro (5 pt): **${res.decoders.legendary.count}** (${res.decoders.legendary.duration})`;
-      const speechText = `${res.building.labelIt} ${modeLabel}: ${res.decoders.legendary.count} decoder oro in ${res.decoders.legendary.duration}, ${res.decoders.epic.count} viola, oppure ${res.decoders.uncommon.count} verdi.`;
+      const followUp = {
+        prompt: 'Vuoi sapere come aprire anche le casseforti interne?',
+        title: 'Master Key per casseforti interne',
+        answerText: '1. I **Decoder** aprono solo il pannello esterno della struttura.\n2. Per casseforti e armadietti blindati dentro la base ti serve la **Master Key**, trovabile nel loot raro o tramite progressione.',
+        speechText: 'I decoder aprono solo il pannello esterno. Per aprire casseforti e armadietti dentro la base serve la Master Key, che trovi nel loot raro o tramite progressione.',
+      };
+      const speechText = `Per una ${res.building.labelIt} ${modeLabel} servono: ${res.decoders.legendary.count} decoder oro in ${res.decoders.legendary.duration}, oppure ${res.decoders.epic.count} viola in ${res.decoders.epic.duration}, oppure ${res.decoders.uncommon.count} verdi. ${followUp.prompt}`;
       return {
         sourceType: 'local',
         title: `Calcolo Raid — ${res.building.name}`,
-        answerText,
+        answerText: `${answerText}\n\n💡 *${followUp.prompt}*`,
         speechText: cleanSpeechText(speechText),
         confidence: 'alta',
         confidenceLabel: '🟢 Alta (database locale verificato)',
         sources: [{ domain: 'Database locale NAPL', title: `Strutture (${BUILDINGS.length})`, url: LINKS.robrunInfo, snippet: answerText }],
+        followUp,
       };
     }
   }
@@ -268,13 +328,45 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
 }
 
 function buildHeistResult(h) {
+  const followUpsByHeist = {
+    bank: {
+      prompt: 'Vuoi sapere come ottenere il trapano o la Bank ID Card?',
+      title: 'Come ottenere Drill e Bank ID Card',
+      answerText: '1. Controlla l\'albero di **Lenny** sul Trade Laptop (richiede tier base e soldi).\n2. Scambia o acquista componenti al mercato nero di **Lenny\'s Motel** (anche tramite USB Hacking Tools).\n3. Puoi trovarli anche come loot raro nelle casseforti di alto livello.',
+      speechText: 'Primo: sblocca il trapano nell\'albero di Lenny sul Trade Laptop. Secondo: per la Bank ID Card controlla i baratti con Lenny usando USB Hacking Tools oppure cerca nelle casseforti di valore a Looty Bay.',
+    },
+    grand_hotel: {
+      prompt: 'Vuoi sapere come ottenere la Gold Keycard o il Jammer?',
+      title: 'Come ottenere Gold Keycard e Jammer',
+      answerText: '1. Il **Jammer** si sblocca nella categoria Gadget dell\'**Albero di Lenny**.\n2. La **Grand Hotel Gold Keycard** si trova nel loot raro o tramite scambi/mercato nero.',
+      speechText: 'Primo: sblocca il Jammer nella sezione Gadget dell\'albero di Lenny. Secondo: per la Gold Keycard controlla loot raro e scambi al mercato nero.',
+    },
+    art_gallery: {
+      prompt: 'Vuoi sapere come avere la Keycard o il Glass Cutter?',
+      title: 'Come ottenere Keycard e Glass Cutter',
+      answerText: '1. Il **Glass Cutter** si ottiene dall\'**Albero di Lenny** o dal mercato nero.\n2. La **Art Gallery Keycard** si recupera tramite progressione/baratti o casse rare a Looty Bay.',
+      speechText: 'Primo: procurati il Glass Cutter dall\'albero di Lenny o dal mercato nero. Secondo: cerca la Keycard nei baratti e nelle casse di alto livello.',
+    },
+    jewelry: {
+      prompt: 'Vuoi sapere come non prendere Wanted 10 durante le rapine?',
+      title: 'Evitare il Most Wanted (10/10)',
+      answerText: '1. Tieni sotto tiro i commessi **senza ucciderli**.\n2. Ogni civile NPC ucciso vale **+4 punti Wanted**: con 3 uccisioni arrivi a 10/10 e tutti ti vedono sulla mappa.',
+      speechText: 'Primo: punta l\'arma ai commessi senza ucciderli. Secondo: ogni civile ucciso dà più 4 Wanted e a 10 ti vede tutta la città.',
+    },
+  };
+
+  const followUp = followUpsByHeist[h.id] ?? null;
   const answerText =
     `📍 **${h.location}**\n` +
     `**Requisiti:**\n${h.requirements.map((r) => `• ${r}`).join('\n')}\n` +
     `**Bottino:** ${h.loot}\n` +
-    `**Consiglio:** ${h.tips}`;
+    `**Consiglio:** ${h.tips}` +
+    (followUp ? `\n\n💡 *${followUp.prompt}*` : '');
   const shortReqs = h.requirements.map((r) => r.split('(')[0].trim()).join(', ');
-  const speechText = cleanSpeechText(`${h.name}, ${h.location}. Ti servono: ${shortReqs}. ${h.tips}`);
+  const speechText = cleanSpeechText(
+    `Per ${h.name} a ${h.location}. Primo passo: procurati ${shortReqs}. Secondo passo: ${h.tips}` +
+    (followUp ? ` ${followUp.prompt}` : ''),
+  );
   return {
     sourceType: 'local',
     title: `${h.emoji} Rapina — ${h.name}`,
@@ -283,6 +375,7 @@ function buildHeistResult(h) {
     confidence: 'alta',
     confidenceLabel: '🟢 Alta (database locale verificato)',
     sources: [{ domain: 'Database locale NAPL', title: h.name, url: LINKS.robrunInfo, snippet: h.loot }],
+    followUp,
   };
 }
 
@@ -300,7 +393,7 @@ function buildGuideResult(guide, speechText) {
 }
 
 export async function answerQuestion(rawQuery, { db = null, config = {}, guildId = null, sessionKey = null } = {}) {
-  const q = normalizeText(rawQuery);
+  const q = normalizeItalianGamingSlang(rawQuery);
   const settings = db && guildId ? db.getGuildSettings(guildId) : { style: 'napoletano', region: 'EU' };
   const styleName = settings.style || 'napoletano';
 
@@ -346,8 +439,8 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
     }
   }
 
-  // 3. Cross-referenced search across 2-3+ reliable sites
-  const web = await researchRobRunTopic(rawQuery, { config, styleName, recentContext });
+  // 3. Cross-referenced search across 2-3+ reliable sites (uses slang-normalized query for better hits!)
+  const web = await researchRobRunTopic(q || rawQuery, { config, styleName, recentContext });
 
   // 4. Smart general LLM fallback when web cross-ref finds 0 sources and an LLM key exists
   if (web.sources.length === 0) {
@@ -361,6 +454,7 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
         confidence: 'media',
         confidenceLabel: '🟡 Risposta AI generale (nessuna fonte ROB RUN diretta)',
         sources: [],
+        followUp: null,
         usedLlm: true,
       };
       recordChannelTurn(sessionKey, rawQuery, result.speechText);
@@ -372,10 +466,11 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
     sourceType: 'web_crossref',
     title: `Ricerca incrociata — "${rawQuery.slice(0, 60)}"`,
     answerText: web.summary,
-    speechText: cleanSpeechText(web.summary),
+    speechText: cleanSpeechText(web.speechText || web.summary),
     confidence: web.confidence,
     confidenceLabel: web.confidenceLabel,
     sources: web.sources,
+    followUp: web.followUp ?? null,
     usedLlm: web.usedLlm,
   };
 

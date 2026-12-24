@@ -26,7 +26,7 @@ export const ITALIAN_VOICES = {
   },
 };
 
-export function cleanSpeechText(text, maxLen = 300) {
+export function cleanSpeechText(text, maxLen = 480) {
   const cleaned = String(text ?? '')
     .replace(/https?:\/\/\S+/g, '')
     .replace(/[*_`~#>|]+/g, ' ')
@@ -65,12 +65,13 @@ export function splitTtsChunks(text, maxLen = 180) {
   return chunks;
 }
 
-export async function synthesizeEdgeMp3Buffer(text, voiceName = DEFAULT_TTS_VOICE) {
-  const clean = cleanSpeechText(text, 500);
+export async function synthesizeEdgeMp3Buffer(text, voiceName = DEFAULT_TTS_VOICE, rate = '+0%') {
+  const clean = cleanSpeechText(text, 560);
   if (!clean) throw new Error('Testo vuoto per TTS neurale.');
 
   const resolvedVoice = ITALIAN_VOICES[voiceName]?.id || DEFAULT_TTS_VOICE;
-  const cacheKey = `${resolvedVoice}:${clean}`;
+  const resolvedRate = /^[+-]\d{1,2}%$/.test(String(rate ?? '')) ? String(rate) : '+0%';
+  const cacheKey = `${resolvedVoice}:${resolvedRate}:${clean}`;
   const cached = ttsMp3Cache.get(cacheKey);
   if (cached) return cached;
 
@@ -78,7 +79,7 @@ export async function synthesizeEdgeMp3Buffer(text, voiceName = DEFAULT_TTS_VOIC
 
   try {
     await tts.setMetadata(resolvedVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
-    const { audioStream } = tts.toStream(clean, { rate: '+10%' });
+    const { audioStream } = tts.toStream(clean, { rate: resolvedRate });
 
     const buffer = await new Promise((resolve, reject) => {
       const chunks = [];
@@ -166,9 +167,9 @@ export function createMp3AudioResource(mp3Buffers) {
   });
 }
 
-export async function synthesizeVoiceResource(text, voiceName = DEFAULT_TTS_VOICE) {
+export async function synthesizeVoiceResource(text, voiceName = DEFAULT_TTS_VOICE, rate = '+0%') {
   try {
-    const edgeMp3 = await synthesizeEdgeMp3Buffer(text, voiceName);
+    const edgeMp3 = await synthesizeEdgeMp3Buffer(text, voiceName, rate);
     return createMp3AudioResource([edgeMp3]);
   } catch (err) {
     console.warn(`[tts] Edge Neural TTS non disponibile (${err.message}), passo al fallback Google TTS.`);

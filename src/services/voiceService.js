@@ -21,7 +21,7 @@ import {
 import { DEFAULT_TTS_VOICE, synthesizeVoiceResource } from './ttsService.js';
 import { pickJoinGreeting } from './voiceGreetings.js';
 import { getWorkersForGuild } from './voicePool.js';
-import { extractWakewordCommand, isStopCommand } from './wakeword.js';
+import { extractWakewordCommand, isAffirmativeReply, isNegativeReply, isStopCommand } from './wakeword.js';
 import { COLORS, createBaseEmbed, truncate } from '../utils/embeds.js';
 
 // Strictly keyed by voiceChannelId so every voice channel has an isolated session
@@ -29,7 +29,7 @@ const sessions = new Map();
 const lastGreetingByGuild = new Map();
 const MIN_PCM_BYTES = Math.floor(48000 * 4 * 0.30);
 const MAX_PCM_BYTES = Math.floor(48000 * 4 * 12);
-const FOLLOW_UP_WINDOW_MS = 12_000;
+const FOLLOW_UP_WINDOW_MS = 18_000;
 const TRIGGER_COOLDOWN_MS = 2_000;
 
 function getSessionVoice(session) {
@@ -59,7 +59,7 @@ async function drainTtsQueue(session) {
   const { text, voiceName } = session.ttsQueue.shift();
 
   try {
-    const resource = await synthesizeVoiceResource(text, voiceName);
+    const resource = await synthesizeVoiceResource(text, voiceName, session.config.ttsRate || '+0%');
     if (session.destroyed) return;
     session.player.play(resource);
     await new Promise((resolve) => {
@@ -177,6 +177,30 @@ async function processUserAudio(session, userId, pcmBuffer) {
   session.followUpUntil.delete(userId);
   session.lastActivity = transcript;
 
+  // Handle interactive follow-up offer ("Vuoi sapere come ottenere il trapano?" -> "Sì!")
+  const pending = session.pendingFollowUp.get(userId);
+  if (pending && now < pending.expiresAt) {
+    if (isAffirmativeReply(query)) {
+      session.pendingFollowUp.delete(userId);
+      console.log(`[voice:${session.voiceChannelName}] ✅ Follow-up accettato: "${pending.title}"`);
+      enqueueSpeech(session, pending.speechText);
+      if (session.textChannel) {
+        const embed = createBaseEmbed(settings.style, COLORS.success)
+          .setTitle(`🎙️ [${truncate(session.voiceChannelName, 40)}] ${truncate(pending.title, 160)}`)
+          .setDescription(truncate(pending.answerText, 3500));
+        await session.textChannel.send({ embeds: [embed] }).catch(() => {});
+      }
+      return;
+    }
+    if (isNegativeReply(query)) {
+      session.pendingFollowUp.delete(userId);
+      const reply = style.id === 'napoletano' ? 'Va bene uagliò, quando vuoi!' : 'Va bene, chiedimi pure altro.';
+      enqueueSpeech(session, reply);
+      return;
+    }
+    session.pendingFollowUp.delete(userId);
+  }
+
   try {
     const result = await answerQuestion(query, {
       db: session.db,
@@ -184,6 +208,14 @@ async function processUserAudio(session, userId, pcmBuffer) {
       guildId: session.guildId,
       sessionKey: session.sessionKey,
     });
+
+    if (result.followUp) {
+      session.pendingFollowUp.set(userId, {
+        ...result.followUp,
+        expiresAt: Date.now() + FOLLOW_UP_WINDOW_MS,
+      });
+      session.followUpUntil.set(userId, Date.now() + FOLLOW_UP_WINDOW_MS);
+    }
 
     enqueueSpeech(session, result.speechText);
 
@@ -392,6 +424,7 @@ export async function joinGuildVoice({
     sessionKey: `voice:${voiceChannelId}`,
     activeUsers: new Set(),
     followUpUntil: new Map(),
+    pendingFollowUp: new Map(),
     lastHandledAt: new Map(),
     ttsQueue: [],
     speakingNow: false,

@@ -34,6 +34,7 @@ export const config = {
   timezone: 'Europe/Rome',
   voiceWakeword: (process.env.VOICE_WAKEWORD?.trim() || 'napoletano').toLowerCase(),
   ttsVoice: process.env.TTS_VOICE?.trim() || 'it-IT-GiuseppeMultilingualNeural',
+  ttsRate: process.env.TTS_RATE?.trim() || '+0%',
   voiceWorkerTokens: parseWorkerTokens(process.env.VOICE_WORKER_TOKENS, discordToken),
   autoVoiceMaxChannels,
   sttProvider: (process.env.STT_PROVIDER?.trim() || 'auto').toLowerCase(),

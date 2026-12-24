@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { calculateJailTime, calculateRaid, formatDuration } from '../src/services/raidCalculator.js';
 import { getBusinessSitDownStatus, getNextDistrictSitDown, getNextWipe } from '../src/services/scheduleService.js';
 import { stripSteamMarkup } from '../src/services/steamService.js';
-import { extractWakewordCommand, isStopCommand } from '../src/services/wakeword.js';
+import { extractWakewordCommand, isAffirmativeReply, isNegativeReply, isStopCommand } from '../src/services/wakeword.js';
 import { computePcmRms, getActiveSttProvider, isNoiseTranscript, MIN_SPEECH_RMS, pcm48kStereoToFloat32_16kMono, pcm48kStereoToWav16kMono } from '../src/services/sttService.js';
 import { DEFAULT_TTS_VOICE, ITALIAN_VOICES, splitTtsChunks } from '../src/services/ttsService.js';
 import { clearChannelSession, getChannelContext, recordChannelTurn } from '../src/services/channelSessionStore.js';
@@ -12,8 +12,8 @@ import { countHumanMembers, shouldAutoJoinChannel } from '../src/services/voiceA
 import { FIRST_TIME_GREETINGS, pickJoinGreeting, RECENT_GREET_COOLDOWN_MS, RETURNING_GREETINGS } from '../src/services/voiceGreetings.js';
 import { parseWorkerTokens } from '../src/config.js';
 import { ChannelType } from 'discord.js';
-import { crossReferenceFindings, extractSitemapUrls, stripHtml } from '../src/services/researchService.js';
-import { matchLocalKnowledge } from '../src/services/knowledgeEngine.js';
+import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, formatStepsForSpeech, stripHtml } from '../src/services/researchService.js';
+import { matchLocalKnowledge, normalizeItalianGamingSlang } from '../src/services/knowledgeEngine.js';
 import { createDatabase } from '../src/db/database.js';
 import { commands } from '../src/commands/index.js';
 
@@ -284,6 +284,46 @@ test('knowledgeEngine: answers known local topics immediately', () => {
   assert.ok(doveBanca.speechText.toLowerCase().includes('downtown'));
 
   assert.equal(MIN_SPEECH_RMS, 90);
+
+  // Italian gaming slang normalization & instant step-by-step answers + follow-ups
+  assert.ok(normalizeItalianGamingSlang('ci stanno acherando la base').includes('hackerare raid'));
+  assert.ok(normalizeItalianGamingSlang('uno bottato ci ha ucciso').includes('cheater bottato'));
+  assert.ok(normalizeItalianGamingSlang('voglio raidare una villa maxata').includes('full legendary'));
+  assert.ok(normalizeItalianGamingSlang('scappo dagli sbirri').includes('polizia'));
+
+  const bottatoAns = matchLocalKnowledge('uno bottato ci ha ucciso');
+  assert.ok(bottatoAns);
+  assert.ok(bottatoAns.speechText.includes('Primo:'));
+  assert.ok(bottatoAns.followUp?.prompt);
+
+  const hackerAns = matchLocalKnowledge('ci stanno acherando la base');
+  assert.ok(hackerAns);
+  assert.ok(hackerAns.speechText.includes('Primo:'));
+  assert.ok(hackerAns.followUp?.prompt);
+
+  const raidSlang = matchLocalKnowledge('voglio raidare una mansion maxata');
+  assert.ok(raidSlang);
+  assert.ok(raidSlang.answerText.includes('240'));
+  assert.ok(raidSlang.followUp?.prompt);
+
+  // Follow-up helpers & spoken step formatting
+  assert.equal(isAffirmativeReply('sì'), true);
+  assert.equal(isAffirmativeReply('dimmi come si prende'), true);
+  assert.equal(isNegativeReply('no grazie'), true);
+  assert.equal(isAffirmativeReply('quanti decoder servono'), false);
+
+  const stepSpeech = formatStepsForSpeech(
+    'robrun.info: Serve un trapano. Poi entra nel caveau.',
+    'Vuoi sapere come ottenere il trapano?',
+  );
+  assert.equal(stepSpeech.includes('robrun.info'), false);
+  assert.ok(stepSpeech.includes('Primo:'));
+  assert.ok(stepSpeech.includes('Secondo:'));
+  assert.ok(stepSpeech.endsWith('Vuoi sapere come ottenere il trapano?'));
+
+  const followUpItem = detectItemFollowUp('You need a Drill and Bank ID Card');
+  assert.ok(followUpItem);
+  assert.ok(followUpItem.prompt.toLowerCase().includes('trapano'));
 
   const unknown = matchLocalKnowledge('quanto costa lo yacht d oro di Natale 2027');
   assert.equal(unknown, null);

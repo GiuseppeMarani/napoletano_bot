@@ -84,6 +84,21 @@ export function isStopCommand(query) {
   return tokens.length <= 2 && tokens.some((t) => STOP_WORDS_SET.has(t));
 }
 
+const AFFIRMATIVE_REGEX = /^(?:si|sì|certo|vai|dimmi|dimmelo|ok|okay|va bene|spiega|spiegami|dillo|come si prende|come si ottiene|come si trova|come averlo|volontieri|esatto|per favore|assolutamente|ovvio|mostra|vai pure)\b/i;
+const NEGATIVE_REGEX = /^(?:no|no grazie|lascia stare|niente|a posto|non serve|basta cosi|tranquillo|fa niente)\b/i;
+
+export function isAffirmativeReply(text) {
+  const norm = normalize(text);
+  if (!norm) return false;
+  return AFFIRMATIVE_REGEX.test(norm);
+}
+
+export function isNegativeReply(text) {
+  const norm = normalize(text);
+  if (!norm) return false;
+  return NEGATIVE_REGEX.test(norm);
+}
+
 export function extractWakewordCommand(transcript, wakeword = 'napoletano') {
   const rawTranscript = String(transcript ?? '').trim();
   const normalized = normalize(rawTranscript);
