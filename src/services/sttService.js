@@ -1,3 +1,17 @@
+export const MIN_SPEECH_RMS = 320;
+
+const WHISPER_HALLUCINATIONS = [
+  'sottotitoli creati',
+  'grazie per la visione',
+  'grazie mille per la visione',
+  'iscriviti al canale',
+  'amara.org',
+  'traduzione a cura',
+  '[musica]',
+  '(musica)',
+  'musica',
+];
+
 export function getActiveSttProvider(config) {
   const requested = (config.sttProvider || 'auto').toLowerCase();
   if (requested === 'groq' && config.groqApiKey) return 'groq';
@@ -14,11 +28,35 @@ export function getActiveSttProvider(config) {
 }
 
 /**
+ * Computes RMS energy of S16LE PCM buffer to filter silence/background hum before calling STT.
+ */
+export function computePcmRms(pcmBuffer) {
+  const samples = Math.floor(pcmBuffer.length / 2);
+  if (samples === 0) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < samples; i++) {
+    const v = pcmBuffer.readInt16LE(i * 2);
+    sumSq += v * v;
+  }
+  return Math.sqrt(sumSq / samples);
+}
+
+/**
+ * Filters empty strings and known Italian Whisper silence hallucinations.
+ */
+export function isNoiseTranscript(text) {
+  const trimmed = String(text ?? '').trim().toLowerCase();
+  if (trimmed.length < 2) return true;
+  if (/^[\s.,!?…\-–—[\]()]+$/.test(trimmed)) return true;
+  return WHISPER_HALLUCINATIONS.some((phrase) => trimmed === phrase || trimmed.startsWith(phrase));
+}
+
+/**
  * Downsamples Discord 48kHz stereo S16LE PCM to 16kHz mono S16LE WAV (44-byte RIFF header).
  */
 export function pcm48kStereoToWav16kMono(pcmBuffer) {
-  const inputFrames = Math.floor(pcmBuffer.length / 4); // 2 channels * 2 bytes
-  const ratio = 3; // 48000 / 16000
+  const inputFrames = Math.floor(pcmBuffer.length / 4);
+  const ratio = 3;
   const outputSamples = Math.floor(inputFrames / ratio);
   const dataSize = outputSamples * 2;
 
@@ -27,13 +65,13 @@ export function pcm48kStereoToWav16kMono(pcmBuffer) {
   wav.writeUInt32LE(36 + dataSize, 4);
   wav.write('WAVE', 8);
   wav.write('fmt ', 12);
-  wav.writeUInt32LE(16, 16); // PCM chunk size
-  wav.writeUInt16LE(1, 20); // PCM format
-  wav.writeUInt16LE(1, 22); // mono
-  wav.writeUInt32LE(16000, 24); // sample rate
-  wav.writeUInt32LE(16000 * 2, 28); // byte rate
-  wav.writeUInt16LE(2, 32); // block align
-  wav.writeUInt16LE(16, 34); // bits per sample
+  wav.writeUInt32LE(16, 16);
+  wav.writeUInt16LE(1, 20);
+  wav.writeUInt16LE(1, 22);
+  wav.writeUInt32LE(16000, 24);
+  wav.writeUInt32LE(16000 * 2, 28);
+  wav.writeUInt16LE(2, 32);
+  wav.writeUInt16LE(16, 34);
   wav.write('data', 36);
   wav.writeUInt32LE(dataSize, 40);
 
@@ -83,7 +121,7 @@ async function transcribeWithGemini(apiKey, wavBuffer) {
       {
         parts: [
           {
-            text: `Trascrivi fedelmente in italiano solo le parole pronunciate nell'audio (termini possibili: ${WHISPER_PROMPT}). Restituisci solo il testo trascritto, senza commenti. Se è silenzio o rumore, restituisci stringa vuota.`,
+            text: `Trascrivi fedelmente in italiano solo le parole pronunciate nell'audio (contesto: videogioco Rob Run; termini possibili: ${WHISPER_PROMPT}). Restituisci solo il testo trascritto, senza commenti. Se è silenzio o rumore, restituisci stringa vuota.`,
           },
           {
             inline_data: {

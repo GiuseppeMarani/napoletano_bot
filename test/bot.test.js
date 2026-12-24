@@ -4,9 +4,9 @@ import assert from 'node:assert/strict';
 import { calculateJailTime, calculateRaid, formatDuration } from '../src/services/raidCalculator.js';
 import { getBusinessSitDownStatus, getNextDistrictSitDown, getNextWipe } from '../src/services/scheduleService.js';
 import { stripSteamMarkup } from '../src/services/steamService.js';
-import { extractWakewordCommand } from '../src/services/wakeword.js';
-import { pcm48kStereoToWav16kMono } from '../src/services/sttService.js';
-import { splitTtsChunks } from '../src/services/ttsService.js';
+import { extractWakewordCommand, isStopCommand } from '../src/services/wakeword.js';
+import { computePcmRms, isNoiseTranscript, MIN_SPEECH_RMS, pcm48kStereoToWav16kMono } from '../src/services/sttService.js';
+import { DEFAULT_TTS_VOICE, ITALIAN_VOICES, splitTtsChunks } from '../src/services/ttsService.js';
 import { crossReferenceFindings, extractSitemapUrls, stripHtml } from '../src/services/researchService.js';
 import { matchLocalKnowledge } from '../src/services/knowledgeEngine.js';
 import { createDatabase } from '../src/db/database.js';
@@ -155,13 +155,35 @@ test('sttService: pcm48kStereoToWav16kMono writes valid 16kHz mono RIFF/WAVE', (
   assert.equal(wav.length, 44 + 16000 * 2);
 });
 
-test('ttsService: splitTtsChunks keeps chunks under maxLen', () => {
+test('ttsService: splitTtsChunks keeps chunks under maxLen and voice catalog is valid', () => {
   const longText = 'Parola '.repeat(80);
   const chunks = splitTtsChunks(longText, 180);
   assert.ok(chunks.length >= 2);
   for (const ch of chunks) {
     assert.ok(ch.length <= 180);
   }
+  assert.ok(ITALIAN_VOICES[DEFAULT_TTS_VOICE]);
+  assert.ok(Object.keys(ITALIAN_VOICES).length >= 4);
+});
+
+test('wakeword stop commands and STT noise gate / hallucination filters work', () => {
+  assert.equal(isStopCommand('stop'), true);
+  assert.equal(isStopCommand('basta così'), true);
+  assert.equal(isStopCommand('zitto'), true);
+  assert.equal(isStopCommand('quanti decoder servono'), false);
+
+  const silentPcm = Buffer.alloc(48000 * 2);
+  assert.equal(computePcmRms(silentPcm), 0);
+
+  const loudPcm = Buffer.alloc(4000);
+  for (let i = 0; i < 2000; i++) loudPcm.writeInt16LE(1500, i * 2);
+  assert.ok(computePcmRms(loudPcm) > MIN_SPEECH_RMS);
+
+  assert.equal(isNoiseTranscript(''), true);
+  assert.equal(isNoiseTranscript('Sottotitoli creati dalla comunità Amara.org'), true);
+  assert.equal(isNoiseTranscript('Grazie per la visione!'), true);
+  assert.equal(isNoiseTranscript('[Musica]'), true);
+  assert.equal(isNoiseTranscript('Napoletano quanti decoder servono'), false);
 });
 
 test('researchService: sitemap parsing, HTML stripping, and 2-3 site cross-referencing', () => {
@@ -211,6 +233,7 @@ test('database: full SQLite CRUD lifecycle in memory', () => {
     const defaults = db.getGuildSettings('g1');
     assert.equal(defaults.style, 'napoletano');
     assert.equal(defaults.region, 'EU');
+    assert.equal(defaults.tts_voice, DEFAULT_TTS_VOICE);
 
     const updated = db.upsertGuildSettings('g1', {
       style: 'serio',
@@ -218,9 +241,11 @@ test('database: full SQLite CRUD lifecycle in memory', () => {
       wipe_weekday: 2,
       wipe_hour_utc: 17,
       alerts_channel_id: 'ch1',
+      tts_voice: 'it-IT-DiegoNeural',
     });
     assert.equal(updated.style, 'serio');
     assert.equal(updated.server_name, 'EU-07');
+    assert.equal(updated.tts_voice, 'it-IT-DiegoNeural');
     assert.equal(db.listConfiguredGuilds().length, 1);
 
     db.upsertMember({ guildId: 'g1', userId: 'u1', ign: 'Gennaro', rank: 'Leader', jailYears: 120, district: 'Highlands' });

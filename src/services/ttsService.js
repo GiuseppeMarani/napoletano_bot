@@ -1,8 +1,30 @@
 import { spawn } from 'node:child_process';
 import { createAudioResource, StreamType } from '@discordjs/voice';
+import { MsEdgeTTS, OUTPUT_FORMAT } from 'msedge-tts';
 import ffmpegPath from 'ffmpeg-static';
 
-export function cleanSpeechText(text, maxLen = 340) {
+export const DEFAULT_TTS_VOICE = 'it-IT-GiuseppeMultilingualNeural';
+
+export const ITALIAN_VOICES = {
+  'it-IT-GiuseppeMultilingualNeural': {
+    id: 'it-IT-GiuseppeMultilingualNeural',
+    label: 'Giuseppe — naturale, caldo, espressivo',
+  },
+  'it-IT-DiegoNeural': {
+    id: 'it-IT-DiegoNeural',
+    label: 'Diego — deciso, tattico',
+  },
+  'it-IT-ElsaNeural': {
+    id: 'it-IT-ElsaNeural',
+    label: 'Elsa — femminile, nitida',
+  },
+  'it-IT-IsabellaNeural': {
+    id: 'it-IT-IsabellaNeural',
+    label: 'Isabella — femminile, morbida',
+  },
+};
+
+export function cleanSpeechText(text, maxLen = 300) {
   const cleaned = String(text ?? '')
     .replace(/https?:\/\/\S+/g, '')
     .replace(/[*_`~#>|]+/g, ' ')
@@ -11,6 +33,8 @@ export function cleanSpeechText(text, maxLen = 340) {
     .trim();
   if (cleaned.length <= maxLen) return cleaned;
   const slice = cleaned.slice(0, maxLen);
+  const lastSentence = Math.max(slice.lastIndexOf('. '), slice.lastIndexOf('! '), slice.lastIndexOf('? '));
+  if (lastSentence > 60) return slice.slice(0, lastSentence + 1).trim();
   const lastSpace = slice.lastIndexOf(' ');
   return `${(lastSpace > 40 ? slice.slice(0, lastSpace) : slice).trim()}...`;
 }
@@ -39,6 +63,49 @@ export function splitTtsChunks(text, maxLen = 180) {
   return chunks;
 }
 
+export async function synthesizeEdgeMp3Buffer(text, voiceName = DEFAULT_TTS_VOICE) {
+  const clean = cleanSpeechText(text, 500);
+  if (!clean) throw new Error('Testo vuoto per TTS neurale.');
+
+  const resolvedVoice = ITALIAN_VOICES[voiceName]?.id || DEFAULT_TTS_VOICE;
+  const tts = new MsEdgeTTS();
+
+  try {
+    await tts.setMetadata(resolvedVoice, OUTPUT_FORMAT.AUDIO_24KHZ_48KBITRATE_MONO_MP3);
+    const { audioStream } = tts.toStream(clean, { rate: '+5%' });
+
+    const buffer = await new Promise((resolve, reject) => {
+      const chunks = [];
+      const timer = setTimeout(() => {
+        audioStream.destroy?.();
+        reject(new Error('Timeout sintetizzazione vocale Edge TTS (8s)'));
+      }, 8000);
+      timer.unref?.();
+
+      audioStream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
+      audioStream.on('end', () => {
+        clearTimeout(timer);
+        resolve(Buffer.concat(chunks));
+      });
+      audioStream.on('error', (err) => {
+        clearTimeout(timer);
+        reject(err);
+      });
+    });
+
+    if (buffer.length < 256) {
+      throw new Error('Audio Edge TTS vuoto o troppo corto.');
+    }
+    return buffer;
+  } finally {
+    try {
+      tts.close?.();
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
 export async function fetchTtsMp3Buffers(text) {
   const chunks = splitTtsChunks(text, 180);
   const buffers = [];
@@ -50,7 +117,7 @@ export async function fetchTtsMp3Buffers(text) {
       signal: AbortSignal.timeout(8000),
     });
     if (!res.ok) {
-      throw new Error(`TTS HTTP ${res.status}`);
+      throw new Error(`TTS fallback HTTP ${res.status}`);
     }
     const arrayBuf = await res.arrayBuffer();
     buffers.push(Buffer.from(arrayBuf));
@@ -88,10 +155,16 @@ export function createMp3AudioResource(mp3Buffers) {
   });
 }
 
-export async function synthesizeVoiceResource(text) {
-  const buffers = await fetchTtsMp3Buffers(text);
-  if (buffers.length === 0) {
-    throw new Error('Testo vuoto per TTS.');
+export async function synthesizeVoiceResource(text, voiceName = DEFAULT_TTS_VOICE) {
+  try {
+    const edgeMp3 = await synthesizeEdgeMp3Buffer(text, voiceName);
+    return createMp3AudioResource([edgeMp3]);
+  } catch (err) {
+    console.warn(`[tts] Edge Neural TTS non disponibile (${err.message}), passo al fallback Google TTS.`);
+    const fallbackBuffers = await fetchTtsMp3Buffers(text);
+    if (fallbackBuffers.length === 0) {
+      throw new Error('Testo vuoto per TTS.');
+    }
+    return createMp3AudioResource(fallbackBuffers);
   }
-  return createMp3AudioResource(buffers);
 }

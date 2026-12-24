@@ -9,19 +9,33 @@ import {
 import prism from 'prism-media';
 import { getStyle } from '../data/robrunData.js';
 import { answerQuestion } from './knowledgeEngine.js';
-import { getActiveSttProvider, pcm48kStereoToWav16kMono, transcribeAudioWav } from './sttService.js';
-import { synthesizeVoiceResource } from './ttsService.js';
-import { extractWakewordCommand } from './wakeword.js';
+import {
+  computePcmRms,
+  getActiveSttProvider,
+  isNoiseTranscript,
+  MIN_SPEECH_RMS,
+  pcm48kStereoToWav16kMono,
+  transcribeAudioWav,
+} from './sttService.js';
+import { DEFAULT_TTS_VOICE, synthesizeVoiceResource } from './ttsService.js';
+import { extractWakewordCommand, isStopCommand } from './wakeword.js';
 import { COLORS, createBaseEmbed, truncate } from '../utils/embeds.js';
 
 const sessions = new Map();
 const MIN_PCM_BYTES = Math.floor(48000 * 4 * 0.45); // ~0.45s
 const MAX_PCM_BYTES = Math.floor(48000 * 4 * 14); // ~14s
 const FOLLOW_UP_WINDOW_MS = 12_000;
+const TRIGGER_COOLDOWN_MS = 2_500;
 
-function enqueueSpeech(session, text) {
+function getSessionVoice(session) {
+  const settings = session.db.getGuildSettings(session.guildId);
+  return settings.tts_voice || session.config.ttsVoice || DEFAULT_TTS_VOICE;
+}
+
+function enqueueSpeech(session, text, voiceName = null) {
   if (!text) return;
-  session.ttsQueue.push(text);
+  const resolvedVoice = voiceName || getSessionVoice(session);
+  session.ttsQueue.push({ text, voiceName: resolvedVoice });
   if (!session.speakingNow) {
     void drainTtsQueue(session);
   }
@@ -33,10 +47,11 @@ async function drainTtsQueue(session) {
     return;
   }
   session.speakingNow = true;
-  const text = session.ttsQueue.shift();
+  const { text, voiceName } = session.ttsQueue.shift();
 
   try {
-    const resource = await synthesizeVoiceResource(text);
+    const resource = await synthesizeVoiceResource(text, voiceName);
+    if (session.destroyed) return;
     session.player.play(resource);
     await new Promise((resolve) => {
       const done = () => {
@@ -59,8 +74,25 @@ async function drainTtsQueue(session) {
   }
 }
 
+export function stopSpeakingInGuild(guildId) {
+  const session = sessions.get(guildId);
+  if (!session) return false;
+  session.ttsQueue.length = 0;
+  session.speakingNow = false;
+  try {
+    session.player.stop(true);
+  } catch {
+    // ignore
+  }
+  return true;
+}
+
 async function processUserAudio(session, userId, pcmBuffer) {
   if (session.destroyed || pcmBuffer.length < MIN_PCM_BYTES) return;
+
+  // Noise gate: skip silence/background hum locally (0 STT cost)
+  if (computePcmRms(pcmBuffer) < MIN_SPEECH_RMS) return;
+
   const provider = getActiveSttProvider(session.config);
   if (!provider) {
     if (!session.warnedNoStt) {
@@ -82,7 +114,8 @@ async function processUserAudio(session, userId, pcmBuffer) {
     return;
   }
 
-  if (!transcript || transcript.length < 2) return;
+  // Filter Whisper silence hallucinations
+  if (isNoiseTranscript(transcript)) return;
 
   const settings = session.db.getGuildSettings(session.guildId);
   const style = getStyle(settings.style);
@@ -100,18 +133,30 @@ async function processUserAudio(session, userId, pcmBuffer) {
     return;
   }
 
-  // Wakeword spoken alone ("Napoletano!") -> acknowledge & open 12s follow-up window
+  // Barge-in / Stop command ("Napoletano stop/basta/zitto/silenzio")
+  if (isStopCommand(query)) {
+    session.followUpUntil.delete(userId);
+    stopSpeakingInGuild(session.guildId);
+    return;
+  }
+
+  // Per-user cooldown to avoid crosstalk double-triggers
+  const lastAt = session.lastHandledAt.get(userId) ?? 0;
+  if (now - lastAt < TRIGGER_COOLDOWN_MS) return;
+  session.lastHandledAt.set(userId, now);
+
+  // Wakeword spoken alone ("Napoletano!") -> quick ack & open 12s follow-up window
   if (!query || query.length < 3) {
     session.followUpUntil.set(userId, now + FOLLOW_UP_WINDOW_MS);
     const ack = style.id === 'napoletano'
-      ? 'Dimmi tutto uagliò, che te serve?'
-      : 'Ti ascolto, come posso aiutarti?';
+      ? 'Dimmi uagliò.'
+      : 'Ti ascolto.';
     enqueueSpeech(session, ack);
     return;
   }
 
   session.followUpUntil.delete(userId);
-  session.lastActivity = `${transcript}`;
+  session.lastActivity = transcript;
 
   try {
     const result = await answerQuestion(query, {
@@ -147,7 +192,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
     }
   } catch (err) {
     console.error(`[voice:${session.guildId}] Errore risposta vocale:`, err);
-    enqueueSpeech(session, 'Scusa guagliò, ho avuto un problema a recuperare questa info.');
+    enqueueSpeech(session, 'Scusa, ho avuto un problema a recuperare questa informazione.');
   }
 }
 
@@ -210,7 +255,6 @@ function attachReceiverListener(session) {
 }
 
 export async function joinGuildVoice({ guild, voiceChannel, textChannel, db, config }) {
-  // Replace any previous session in the same guild cleanly
   if (sessions.has(guild.id)) {
     leaveGuildVoice(guild.id);
   }
@@ -245,6 +289,7 @@ export async function joinGuildVoice({ guild, voiceChannel, textChannel, db, con
     config,
     activeUsers: new Set(),
     followUpUntil: new Map(),
+    lastHandledAt: new Map(),
     ttsQueue: [],
     speakingNow: false,
     destroyed: false,
@@ -278,13 +323,14 @@ export async function joinGuildVoice({ guild, voiceChannel, textChannel, db, con
     channelName: voiceChannel.name,
     sttProvider: getActiveSttProvider(config),
     wakeword: config.voiceWakeword,
+    ttsVoice: getSessionVoice(session),
   };
 }
 
-export function speakInGuild(guildId, text) {
+export function speakInGuild(guildId, text, voiceName = null) {
   const session = sessions.get(guildId);
   if (!session || session.destroyed) return false;
-  enqueueSpeech(session, text);
+  enqueueSpeech(session, text, voiceName);
   return true;
 }
 
@@ -296,6 +342,7 @@ export function getVoiceStatus(guildId) {
     channelName: session.voiceChannelName,
     sttProvider: getActiveSttProvider(session.config),
     wakeword: session.config.voiceWakeword,
+    ttsVoice: getSessionVoice(session),
     joinedAt: session.joinedAt,
     lastActivity: session.lastActivity,
   };

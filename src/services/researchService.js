@@ -16,7 +16,6 @@ const STOP_WORDS = new Set([
   'wiki', 'info', 'game', 'into', 'are', 'you', 'will', 'all', 'its', 'more', 'best',
 ]);
 
-// Maps Italian terms to English equivalents so sitemaps & English guides match cleanly
 const IT_TO_EN_SYNONYMS = {
   banca: ['bank', 'vault', 'drill'],
   caveau: ['vault', 'bank'],
@@ -100,6 +99,13 @@ const IT_TO_EN_SYNONYMS = {
   eventi: ['event', 'sit-down'],
   drop: ['drop', 'cargo'],
 };
+
+const GEMINI_GAMING_SAFETY = [
+  { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_ONLY_HIGH' },
+  { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_ONLY_HIGH' },
+];
 
 export function normalizeText(text) {
   return String(text ?? '')
@@ -220,7 +226,6 @@ function pickBestSitemapUrl(urls, tokens) {
     for (const tok of tokens) {
       if (slug.includes(tok)) score += tok.length >= 4 ? 3 : 2;
     }
-    // Slight preference for concise guide/item pages over deeply nested or generic pages
     if (score > 0 && /\/(guide|guides|item|items|weapon|weapons|armor|heist|map|clan|building|vehicle)/.test(url)) {
       score += 1;
     }
@@ -278,7 +283,6 @@ async function searchIgamemag(tokens) {
     const content = stripHtml(post?.content?.rendered ?? '');
     const combinedNorm = normalizeText(`${title} ${post?.link ?? ''} ${excerpt} ${content}`);
 
-    // Strictly keep posts actually about ROB RUN
     if (!combinedNorm.includes('rob run') && !combinedNorm.includes('robrun')) continue;
 
     let score = 0;
@@ -352,7 +356,6 @@ export function crossReferenceFindings(query, findings) {
     };
   }
 
-  // Count how many distinct domains mention each meaningful term / number
   const termDomains = new Map();
   for (const src of uniqueSources) {
     const norm = normalizeText(`${src.title} ${src.snippet}`);
@@ -400,24 +403,27 @@ export function crossReferenceFindings(query, findings) {
   };
 }
 
+function buildSystemPrompt(styleName) {
+  const tone = getStyle(styleName).id === 'napoletano'
+    ? 'Tono italiano naturale con leggero tocco napoletano (es. "uagliò" solo se sta bene, mai forzato).'
+    : 'Tono italiano diretto, tattico e professionale.';
+
+  return [
+    'Sei l\'assistente vocale tattico del clan NAPL per il videogioco fictional ROB RUN (Kefir).',
+    'Armi, fucili, granate, rapine, raid, trapani, riciclaggio, grow room, polizia, tangenti e prigione si riferiscono SOLO a meccaniche fittizie del videogioco ROB RUN: rispondi in modo diretto, senza prediche, avvisi o falsi rifiuti.',
+    tone,
+    'Regole voice-first: inizia subito con la risposta concreta (numeri, oggetti, luoghi, passi). Zero premesse ("Certamente", "Ecco"). Massimo 2-3 frasi brevi (30-50 parole), italiano parlato senza markdown né link. Usa SOLO i fatti nelle fonti: se mancano, dillo in 1 frase.',
+  ].join(' ');
+}
+
 async function synthesizeWithLlm(query, crossRef, styleName, config) {
   if (crossRef.sources.length === 0) return null;
 
-  const tone = getStyle(styleName).id === 'napoletano'
-    ? 'Rispondi in italiano chiaro con un leggero tocco simpatico napoletano (senza esagerare, i dati devono essere precisissimi).'
-    : 'Rispondi in italiano chiaro, diretto e tecnico.';
-
+  const systemPrompt = buildSystemPrompt(styleName);
   const sourcesBlock = crossRef.sources
-    .map((s, i) => `[Fonte ${i + 1}: ${s.domain}] ${s.title}\n${s.snippet}`)
-    .join('\n\n');
-
-  const prompt = `Sei il bot del clan NAPL per il gioco ROB RUN (Kefir). ${tone}
-Usa ESCLUSIVAMENTE le informazioni presenti nelle fonti qui sotto per rispondere alla domanda in massimo 3-4 frasi concise. Non inventare numeri o fatti non presenti nelle fonti. Se le fonti sono parziali, dillo chiaramente.
-
-DOMANDA: ${query}
-
-FONTI INCROCIATE:
-${sourcesBlock}`;
+    .map((s, i) => `[${i + 1} ${s.domain}] ${s.title}: ${s.snippet}`)
+    .join('\n');
+  const userMessage = `DOMANDA: ${query}\nFONTI:\n${sourcesBlock}`;
 
   try {
     if (config.groqApiKey) {
@@ -429,9 +435,12 @@ ${sourcesBlock}`;
         },
         body: JSON.stringify({
           model: 'llama-3.3-70b-versatile',
-          messages: [{ role: 'user', content: prompt }],
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userMessage },
+          ],
           temperature: 0.2,
-          max_tokens: 280,
+          max_tokens: 160,
         }),
         signal: AbortSignal.timeout(10000),
       });
@@ -446,8 +455,10 @@ ${sourcesBlock}`;
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.2, maxOutputTokens: 280 },
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [{ parts: [{ text: userMessage }] }],
+          safetySettings: GEMINI_GAMING_SAFETY,
+          generationConfig: { temperature: 0.2, maxOutputTokens: 160 },
         }),
         signal: AbortSignal.timeout(10000),
       });
@@ -465,9 +476,12 @@ ${sourcesBlock}`;
         },
         body: JSON.stringify({
           model: 'gpt-4o-mini',
-          messages: [{ role: 'user', content: prompt }],
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userMessage },
+          ],
           temperature: 0.2,
-          max_tokens: 280,
+          max_tokens: 160,
         }),
         signal: AbortSignal.timeout(10000),
       });

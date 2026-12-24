@@ -44,11 +44,13 @@ Apri questo link per invitare **`Napoletano`** nel server NAPL (include `Connett
 
 ---
 
-## 🎙️ Attivare l'ascolto vocale della Wakeword `"Napoletano"`
-Aggiungi **una** di queste chiavi gratuite nel file `.env` sulla VPS:
-- **Consigliata (veloce e gratuita):** `GROQ_API_KEY=...` (creala su https://console.groq.com/keys — usa Whisper `whisper-large-v3-turbo` + sintesi Llama 3.3).
-- **Alternativa gratuita:** `GEMINI_API_KEY=...` (creala su https://aistudio.google.com/apikey).
-- **Altre opzioni:** `OPENAI_API_KEY=...` oppure `STT_API_URL=...` (Whisper locale).
+## 🎙️ Voce Neurale & Wakeword `"Napoletano"`
+- **Voce neurale gratuita di default:** `it-IT-GiuseppeMultilingualNeural` (Microsoft Edge Neural TTS con fallback automatico Google TTS). Puoi cambiarla in qualsiasi momento con **`/voce timbro`** (*Giuseppe*, *Diego*, *Elsa*, *Isabella*).
+- **UX vocale e risparmio token:** filtro rumore RMS locale, blocco allucinazioni Whisper, barge-in (*"Napoletano stop/basta/zitto"*), cache risposte da 10 minuti e prompt gaming ROB RUN concreto/anti-censura (`max_tokens: 160`).
+- Per attivare l'ascolto della wakeword aggiungi **una** chiave gratuita nel `.env` sulla VPS:
+  - **Consigliata (veloce e gratuita):** `GROQ_API_KEY=...` (https://console.groq.com/keys — Whisper v3 Turbo + sintesi Llama 3.3).
+  - **Alternativa gratuita:** `GEMINI_API_KEY=...` (https://aistudio.google.com/apikey).
+  - **Altre opzioni:** `OPENAI_API_KEY=...` oppure `STT_API_URL=...` (Whisper locale).
 
 Poi riavvia il bot con `pm2.cmd restart napoletano_bot`.
 

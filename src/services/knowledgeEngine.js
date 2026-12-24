@@ -5,6 +5,10 @@ import { fetchPlayerCount } from './steamService.js';
 import { normalizeText, researchRobRunTopic } from './researchService.js';
 import { cleanSpeechText } from './ttsService.js';
 
+const CACHE_TTL_MS = 10 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 100;
+const answerCache = new Map();
+
 const BUILDING_KEYWORDS = [
   { id: 'small_house', keys: ['small house', 'casa piccola', 'casetta'] },
   { id: 'mansion', keys: ['mansion', 'villa'] },
@@ -21,11 +25,29 @@ const BUILDING_KEYWORDS = [
   { id: 'farm_fence', keys: ['farm fence', 'recinzione agricola'] },
 ];
 
+function getCached(key) {
+  const entry = answerCache.get(key);
+  if (!entry) return null;
+  if (Date.now() - entry.ts > CACHE_TTL_MS) {
+    answerCache.delete(key);
+    return null;
+  }
+  return entry.value;
+}
+
+function setCached(key, value) {
+  if (answerCache.size >= CACHE_MAX_ENTRIES) {
+    const oldestKey = answerCache.keys().next().value;
+    if (oldestKey) answerCache.delete(oldestKey);
+  }
+  answerCache.set(key, { value, ts: Date.now() });
+}
+
 export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId = null } = {}) {
   const q = normalizeText(rawQuery);
   if (!q) return null;
 
-  // 1. Raid calculation lookup
+  // 1. Raid calculation lookup (headline-first speech)
   if (/(decoder|raid|fusibil|difes|hacker|sfond)/.test(q)) {
     const matched = BUILDING_KEYWORDS.find((entry) => entry.keys.some((k) => q.includes(k)));
     if (matched) {
@@ -35,7 +57,7 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
       const res = calculateRaid({ buildingId: matched.id, preset });
 
       if (!res.hackable) {
-        const text = `${res.building.name} (${res.building.labelIt}) non ha pannelli hackerabili e non può essere raidata con i Decoder.`;
+        const text = `${res.building.name} (${res.building.labelIt}) non è hackerabile: nessun decoder funziona.`;
         return {
           sourceType: 'local',
           title: `Calcolo Raid — ${res.building.name}`,
@@ -53,7 +75,7 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
         `• Verdi (1 pt): **${res.decoders.uncommon.count}** (${res.decoders.uncommon.duration})\n` +
         `• Viola (3 pt): **${res.decoders.epic.count}** (${res.decoders.epic.duration})\n` +
         `• Oro (5 pt): **${res.decoders.legendary.count}** (${res.decoders.legendary.duration})`;
-      const speechText = `Per una ${res.building.labelIt} ${modeLabel} servono ${res.decoders.legendary.count} decoder oro in ${res.decoders.legendary.duration}, oppure ${res.decoders.epic.count} decoder viola, oppure ${res.decoders.uncommon.count} decoder verdi.`;
+      const speechText = `${res.building.labelIt} ${modeLabel}: ${res.decoders.legendary.count} decoder oro in ${res.decoders.legendary.duration}, ${res.decoders.epic.count} viola, oppure ${res.decoders.uncommon.count} verdi.`;
       return {
         sourceType: 'local',
         title: `Calcolo Raid — ${res.building.name}`,
@@ -76,12 +98,12 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
     const tz = config.timezone || 'Europe/Rome';
 
     const bizText = business.isActive
-      ? `Sit-Down Business ATTIVO adesso fino alle ${formatRomeDateTime(business.activeEnd, tz)}.`
-      : `Prossimo Sit-Down Business alle ${formatRomeDateTime(business.nextStart, tz)} (ora italiana).`;
-    const distText = `Prossimo Sit-Down Distretti (${district.region}) alle ${formatRomeDateTime(district.date, tz)}.`;
+      ? `Sit-Down Business attivo ora fino alle ${formatRomeDateTime(business.activeEnd, tz)}.`
+      : `Prossimo Sit-Down Business alle ${formatRomeDateTime(business.nextStart, tz)}.`;
+    const distText = `Distretti ${district.region} alle ${formatRomeDateTime(district.date, tz)}.`;
     const wipeText = wipe
-      ? `Prossimo Wipe (Federal Raid): ${formatRomeDateTime(wipe.date, tz)}.`
-      : 'Wipe del server non ancora configurato (usa /setup wipe).';
+      ? `Wipe: ${formatRomeDateTime(wipe.date, tz)}.`
+      : 'Wipe non impostato: usa barra setup wipe.';
 
     return {
       sourceType: 'local',
@@ -94,10 +116,9 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
     };
   }
 
-  // 3. Heists (Bank, Grand Hotel, Art Gallery, Jewelry)
+  // 3. Heists (concise headline-first speech)
   if (/(rapina banca|looty bay bank|\bbank\b|banca)/.test(q) && !/(conto|ricicl|tass)/.test(q)) {
-    const h = HEISTS.bank;
-    return buildHeistResult(h);
+    return buildHeistResult(HEISTS.bank);
   }
   if (/(grand hotel|hotel|buletti|jammer)/.test(q)) {
     return buildHeistResult(HEISTS.grand_hotel);
@@ -109,21 +130,21 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
     return buildHeistResult(HEISTS.jewelry);
   }
 
-  // 4. Local topic guides (only match clearly known topics so unknown/niche questions go to 2-3 site research!)
+  // 4. Local topic guides
   if (/(wanted|polizi|tangente|arrest|most wanted)/.test(q)) {
-    return buildGuideResult(GUIDES.police, 'Per la polizia a Looty Bay: niente maschera in centrale. Uccidere un NPC civile dà più 4 Wanted, a 10 sei Most Wanted. Puoi pagare una tangente fino a 200 mila dollari dal conto.');
+    return buildGuideResult(GUIDES.police, 'Polizia a Looty Bay: entra in centrale senza maschera. Uccidere un NPC civile dà più 4 Wanted, a 10 sei Most Wanted. Tangente massima 200 mila dollari dal conto.');
   }
   if (/(jail time|anni di prigione|prigione|tatuagg|autorita)/.test(q)) {
-    return buildGuideResult(GUIDES.prison, 'Gli anni di prigione sono permanenti dopo il wipe: circa 1 anno ogni 500 mila dollari sequestrati dai Federali, massimo 40 anni per server al giorno. Sbloccano spedizioni di Lenny e 23 tatuaggi.');
+    return buildGuideResult(GUIDES.prison, 'Anni di prigione permanenti: circa 1 anno ogni 500 mila sequestrati dai Federali, massimo 40 al giorno per server. Sbloccano spedizioni di Lenny e 23 tatuaggi.');
   }
   if (/(ricicl|launder|soldi sporchi|collection crate|collezion)/.test(q)) {
-    return buildGuideResult(GUIDES.economy, 'Il bottino si ricicla al Laundering Desk in base e si deposita in banca per proteggerlo dai raid offline. Le Collection Crates allo Smuggler rendono oltre 400 mila dollari in più.');
+    return buildGuideResult(GUIDES.economy, 'Ricicla i soldi al Laundering Desk e deposita in banca per proteggerli dai raid offline. I set unici Collection Crates rendono oltre 400 mila dollari in più.');
   }
   if (/(shadow governor|highlands|piramide del potere|creare un clan|costo clan|ranghi clan)/.test(q)) {
-    return buildGuideResult(GUIDES.clans, 'Creare un clan costa 5 mila soldi puliti in banca, tag da 4 caratteri, massimo 100 membri, party da 3. Il clan che controlla Highlands ottiene il titolo di Shadow Governor.');
+    return buildGuideResult(GUIDES.clans, 'Clan: costa 5 mila puliti in banca, tag da 4 caratteri, massimo 100 membri, party da 3. Chi controlla Highlands è Shadow Governor.');
   }
   if (/(albero di lenny|trade laptop|lenny)/.test(q) && /(albero|tree|ricerca|nodi|sbloccare)/.test(q)) {
-    return buildGuideResult(GUIDES.lenny, 'Albero di Lenny sul Trade Laptop: 172 oggetti in 8 categorie. Servono prezzo di ricerca, Vendor Tier della base e anni di prigione richiesti.');
+    return buildGuideResult(GUIDES.lenny, 'Albero di Lenny: 172 oggetti in 8 categorie. Servono prezzo di ricerca, Vendor Tier della base e anni di prigione.');
   }
   if (/(armatur|bastion|steel plate|red armor|gold armor)/.test(q)) {
     const answerText = ARMORS.map((a) => `• **${a.name}** (${a.rarity}): ${a.segments} — ${a.notes}`).join('\n');
@@ -131,7 +152,7 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
       sourceType: 'local',
       title: 'Armature — ROB RUN',
       answerText: `${answerText}\n\n*Nota: non si riparano una volta rotte, ma si ripristinano in campo con Steel Plates.*`,
-      speechText: 'Le armature vanno da Light, Medium, Assault, Heavy Gold fino alla Bastion Rossa da 100 punti con 25 percento di mitigazione extra. Si ripristinano con Steel Plates.',
+      speechText: 'Armature: Light, Medium, Assault, Heavy Gold e Bastion Rossa da 100 punti con 25 percento di mitigazione extra. Si ripristinano con Steel Plates.',
       confidence: 'alta',
       confidenceLabel: '🟢 Alta (database locale verificato)',
       sources: [{ domain: 'Database locale NAPL', title: 'Armature ROB RUN', url: LINKS.robrunInfo, snippet: answerText }],
@@ -143,7 +164,7 @@ export function matchLocalKnowledge(rawQuery, { db = null, config = {}, guildId 
       sourceType: 'local',
       title: 'Armi principali — ROB RUN',
       answerText,
-      speechText: 'Tra le armi principali ci sono DP-9, MC-10, CB45, KL-545, STAR-H, RC 5.56, DMR-14, AP Scalar fino a 1000 colpi al minuto, SR Reaper e la pesante LM 249 Mk2.',
+      speechText: 'Armi principali: DP-9, MC-10, CB45, KL-545, STAR-H, RC 5.56, DMR-14, AP Scalar fino a 1000 colpi al minuto, SR Reaper e LM 249 Mk2 da 200 colpi.',
       confidence: 'alta',
       confidenceLabel: '🟢 Alta (database locale verificato)',
       sources: [{ domain: 'Database locale NAPL', title: 'Armi ROB RUN', url: LINKS.robrunInfo, snippet: answerText }],
@@ -159,7 +180,8 @@ function buildHeistResult(h) {
     `**Requisiti:**\n${h.requirements.map((r) => `• ${r}`).join('\n')}\n` +
     `**Bottino:** ${h.loot}\n` +
     `**Consiglio:** ${h.tips}`;
-  const speechText = cleanSpeechText(`${h.name} a ${h.location}. Servono: ${h.requirements.join(', ')}. ${h.tips}`);
+  const shortReqs = h.requirements.map((r) => r.split('(')[0].trim()).join(', ');
+  const speechText = cleanSpeechText(`${h.name}, ${h.location}. Ti servono: ${shortReqs}. ${h.tips}`);
   return {
     sourceType: 'local',
     title: `${h.emoji} Rapina — ${h.name}`,
@@ -186,9 +208,10 @@ function buildGuideResult(guide, speechText) {
 
 export async function answerQuestion(rawQuery, { db = null, config = {}, guildId = null } = {}) {
   const q = normalizeText(rawQuery);
-  const styleName = db && guildId ? db.getGuildSettings(guildId).style : 'napoletano';
+  const settings = db && guildId ? db.getGuildSettings(guildId) : { style: 'napoletano', region: 'EU' };
+  const styleName = settings.style || 'napoletano';
 
-  // Live Steam player count check
+  // Live Steam player count check (never cached)
   if (/(quanti giocatori|player online|giocatori online|stato steam)/.test(q)) {
     try {
       const count = await fetchPlayerCount(config.steamAppId);
@@ -198,7 +221,7 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
         sourceType: 'local',
         title: 'Giocatori Online — Steam',
         answerText: text,
-        speechText: `Adesso ci sono ${formatted} giocatori online su Rob Run su Steam.`,
+        speechText: `Adesso ci sono ${formatted} giocatori online su Rob Run.`,
         confidence: 'alta',
         confidenceLabel: '🟢 Alta (API ufficiale Steam live)',
         sources: [{ domain: 'store.steampowered.com', title: 'Steam Player Count', url: LINKS.steam, snippet: text }],
@@ -208,13 +231,18 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
     }
   }
 
-  // 1. Check local instant ROB RUN knowledge first
+  // 1. Instant local match (0 network / 0 tokens)
   const local = matchLocalKnowledge(rawQuery, { db, config, guildId });
   if (local) return local;
 
-  // 2. Otherwise search 2-3+ reliable sites and cross-reference
+  // 2. 10-minute cache check for repeated web questions (0 tokens!)
+  const cacheKey = `${styleName}:${q}`;
+  const cached = getCached(cacheKey);
+  if (cached) return cached;
+
+  // 3. Cross-referenced search across 2-3+ reliable sites
   const web = await researchRobRunTopic(rawQuery, { config, styleName });
-  return {
+  const result = {
     sourceType: 'web_crossref',
     title: `Ricerca incrociata — "${rawQuery.slice(0, 60)}"`,
     answerText: web.summary,
@@ -224,4 +252,9 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
     sources: web.sources,
     usedLlm: web.usedLlm,
   };
+
+  if (web.sources.length > 0) {
+    setCached(cacheKey, result);
+  }
+  return result;
 }

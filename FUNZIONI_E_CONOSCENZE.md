@@ -9,10 +9,11 @@ Guida completa di riferimento del bot Discord **`napoletano_bot`** per il **clan
 | Comando | Parametri principali | Cosa fa |
 | :--- | :--- | :--- |
 | `/chiedi` | `domanda` | Risponde subito usando il database locale NAPL. Se non conosce la risposta, cerca automaticamente in parallelo su **3–4 fonti affidabili** (`robrun.info`, `robrundatabase.com`, `igamemag.com`, Steam News), **incrocia i dati**, calcola l'affidabilità (`🟢 Alta` / `🟡 Media` / `🔴 Non confermata`) e mostra i link cliccabili. |
-| `/voce entra` | — | Fa entrare il bot nel tuo canale vocale in ascolto della wakeword **"Napoletano"**. Risponde sia **a voce (TTS italiano)** sia con un embed + fonti nel canale testuale da cui hai lanciato il comando. |
+| `/voce entra` | — | Fa entrare il bot nel tuo canale vocale in ascolto della wakeword **"Napoletano"**. Risponde sia **a voce (voce neurale italiana)** sia con un embed + fonti nel canale testuale. |
 | `/voce esci` | — | Scollega il bot dalla chat vocale. |
-| `/voce stato` | — | Mostra canale vocale attivo, wakeword, provider STT (`groq`/`gemini`/`openai`/`custom`) e ultima frase ascoltata. |
-| `/voce parla` | `testo` | Fa pronunciare subito una frase al bot in vocale (comodo test audio TTS). |
+| `/voce stato` | — | Mostra canale vocale attivo, voce neurale, wakeword, provider STT (`groq`/`gemini`/`openai`/`custom`) e ultima frase ascoltata. |
+| `/voce parla` | `testo` | Fa pronunciare subito una frase al bot in vocale (test audio TTS neurale). |
+| `/voce timbro` | `voce` | Cambia la voce neurale italiana (Microsoft Edge Neural TTS): **Giuseppe** (default), **Diego**, **Elsa**, **Isabella**. |
 | `/raid` | `struttura`, `preset`, `fusibili_verdi`, `fusibili_viola`, `fusibili_oro`, `fusibili_rossi` | Calcola **Decoder necessari** (`Verdi 1 pt`, `Viola 3 pt`, `Oro 5 pt`) e **tempo totale** (`12s` per decoder) per tutte le 13 strutture/recinzioni. |
 | `/timer` | — | Countdown live in **ora italiana** per **Wipe settimanale (Federal Raid)**, **Sit-Down Business** (ogni 4h) e **Sit-Down Distretti** (EU/NA). |
 | `/sos` | `distretto`, `plot`, `dettagli` | Lancia un allarme raid base pingando il ruolo clan, con bottoni persistenti **🛡️ Sto arrivando!** e **✅ Cessato allarme**. |
@@ -33,14 +34,17 @@ Guida completa di riferimento del bot Discord **`napoletano_bot`** per il **clan
 
 ---
 
-## 2. Come Funziona la Voce con Wakeword `"Napoletano"`
+## 2. Come Funziona la Voce Neurale con Wakeword `"Napoletano"`
 1. Lancia `/voce entra` mentre sei in un canale vocale.
-2. Il bot ascolta l'audio in chat vocale (solo quando parli, si ferma dopo ~0,85s di silenzio) e trascrive in italiano tramite il provider STT configurato nel `.env` (`GROQ_API_KEY` gratuito/velocissimo con Whisper v3 Turbo, oppure `GEMINI_API_KEY` / `OPENAI_API_KEY` / `STT_API_URL` locale).
-3. Riconosce la wakeword **`Napoletano`** (incluse piccole varianti fonetiche di trascrizione come `napoletan`, `napulitano`, `ehi napoletano`, `bro napoletano`).
-4. **Due modalità d'uso:**
-   - **Domanda diretta:** *"Napoletano, quanti decoder servono per una mansion full legendary?"* → risponde subito a voce + posta embed e fonti in chat.
-   - **Solo chiamata:** *"Napoletano!"* → risponde *"Dimmi tutto uagliò, che te serve?"* e resta in ascolto diretto per **12 secondi** per la domanda successiva.
-5. **Sintesi vocale (TTS):** gratuita in italiano, riprodotta tramite `ffmpeg-static` incluso (zero installazioni esterne di ffmpeg).
+2. **Filtro rumore locale (0 sprechi token):** l'audio silenzioso o troppo basso (`RMS < 320`) e le allucinazioni classiche di Whisper (`"sottotitoli creati"`, `"grazie per la visione"`, ecc.) vengono scartati prima di fare chiamate API.
+3. **Trascrizione & Wakeword:** trascrive in italiano tramite il provider STT nel `.env` (`GROQ_API_KEY` gratuito/velocissimo con Whisper v3 Turbo, oppure `GEMINI_API_KEY` / `OPENAI_API_KEY` / `STT_API_URL` locale) e riconosce **`Napoletano`** (e varianti fonetiche `napoletan`, `napulitano`, `ehi napoletano`).
+4. **Comportamento smart in vocale:**
+   - **Domanda diretta:** *"Napoletano, quanti decoder servono per una mansion full legendary?"* → risponde subito (risposta concreta *headline-first*, senza giri di parole) sia **a voce** sia in chat con le fonti.
+   - **Solo chiamata:** *"Napoletano!"* → risponde *"Dimmi uagliò."* e resta in ascolto diretto per **12 secondi**.
+   - **Barge-in / Stop immediato:** *"Napoletano stop"* (oppure *basta*, *zitto*, *silenzio*, *fermati*) interrompe subito l'audio.
+   - **Cooldown crosstalk:** 2,5 secondi per utente per evitare doppie attivazioni.
+5. **Voce neurale italiana gratuita (`msedge-tts`):** usa **Microsoft Edge Neural TTS** (default `it-IT-GiuseppeMultilingualNeural`; cambiabile con `/voce timbro` tra *Giuseppe*, *Diego*, *Elsa*, *Isabella*) con **fallback automatico a Google TTS** in caso di errore.
+6. **Cache 10 minuti + prompt gaming anti-censura:** le domande ripetute usano la cache locale (**0 token sprecati**); il prompt dichiara esplicitamente il contesto videoludico di **ROB RUN** (armi, rapine, raid, riciclaggio, polizia in gioco) evitando falsi rifiuti e limitando le sintesi a **160 token** concisi e concreti (`BLOCK_ONLY_HIGH` su Gemini).
 
 ---
 
