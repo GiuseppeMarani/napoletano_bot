@@ -541,8 +541,9 @@ export async function executeVoiceAction(
     return {
       ok: true,
       title: `🎮 ID Invito — ${found.gameId}`,
-      message: `L'ultimo ID inviato da ${found.authorName} è: ${spokenDigits}. Ripeto: ${spokenDigits}.`,
+      message: `Ti detto l'ultimo ID inviato da ${found.authorName}: ${spokenDigits}. Ripeto: ${spokenDigits}.`,
       embedDescription: `ID invito in-game di **${found.authorName}**: \`${found.gameId}\` (in <#${found.channelId}>)`,
+      rateOverride: '-15%',
     };
   }
 

@@ -1079,7 +1079,7 @@ test('gameIdService: extracts exact 8-digit invite IDs, formats for speech, pers
   assert.equal(extractGameInviteId('123456789'), null);
   assert.equal(extractGameInviteId('<t:1766570000:R>'), null);
 
-  assert.equal(formatInviteIdForSpeech('48291037'), '4 8, 2 9, 1 0, 3 7');
+  assert.equal(formatInviteIdForSpeech('48291037'), 'quattro, otto, due, nove, uno, zero, tre, sette');
 
   const db = createDatabase(':memory:');
   try {

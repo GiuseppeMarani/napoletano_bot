@@ -20,14 +20,19 @@ export function extractGameInviteId(text) {
   return null;
 }
 
+const DIGIT_WORDS_IT = ['zero', 'uno', 'due', 'tre', 'quattro', 'cinque', 'sei', 'sette', 'otto', 'nove'];
+
 /**
- * Formats an 8-digit invite ID into 4 clearly spaced pairs for TTS so every
- * digit is pronounced unmistakably (e.g. "48291037" -> "4 8, 2 9, 1 0, 3 7").
+ * Formats an 8-digit invite ID as slow, digit-by-digit Italian words for TTS
+ * dictation (e.g. "48291037" -> "quattro, otto, due, nove, uno, zero, tre, sette").
  */
 export function formatInviteIdForSpeech(gameId) {
   const digits = String(gameId ?? '').replace(/\D/g, '');
-  if (digits.length !== 8) return digits.split('').join(' ');
-  return `${digits[0]} ${digits[1]}, ${digits[2]} ${digits[3]}, ${digits[4]} ${digits[5]}, ${digits[6]} ${digits[7]}`;
+  if (!digits) return '';
+  return digits
+    .split('')
+    .map((d) => DIGIT_WORDS_IT[Number(d)] ?? d)
+    .join(', ');
 }
 
 export async function findLatestGameInviteId({

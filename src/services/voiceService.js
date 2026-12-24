@@ -52,7 +52,7 @@ function isStealthActive(session, now = Date.now()) {
   return Boolean(session && now < (session.stealthUntil || 0));
 }
 
-function deliverVoiceOrStealth(session, text, { voiceName = null, forceVoice = false, effect = 'normal', onDone = null } = {}) {
+function deliverVoiceOrStealth(session, text, { voiceName = null, forceVoice = false, effect = 'normal', rateOverride = null, onDone = null } = {}) {
   if (!text || session.destroyed) return false;
   if (isStealthActive(session) && !forceVoice) {
     if (typeof onDone === 'function') {
@@ -64,7 +64,7 @@ function deliverVoiceOrStealth(session, text, { voiceName = null, forceVoice = f
     }
     return false;
   }
-  enqueueSpeech(session, text, voiceName, onDone, effect);
+  enqueueSpeech(session, text, voiceName, onDone, effect, rateOverride);
   return true;
 }
 
@@ -88,10 +88,10 @@ function getGuildSessions(guildId) {
   return [...sessions.values()].filter((s) => s.guildId === guildId && !s.destroyed);
 }
 
-function enqueueSpeech(session, text, voiceName = null, onDone = null, effect = 'normal') {
+function enqueueSpeech(session, text, voiceName = null, onDone = null, effect = 'normal', rateOverride = null) {
   if (!text || session.destroyed) return;
   const resolvedVoice = voiceName || getSessionVoice(session);
-  session.ttsQueue.push({ text, voiceName: resolvedVoice, onDone, effect });
+  session.ttsQueue.push({ text, voiceName: resolvedVoice, onDone, effect, rateOverride });
   if (!session.speakingNow) {
     void drainTtsQueue(session);
   }
@@ -104,11 +104,11 @@ async function drainTtsQueue(session) {
   }
   session.speakingNow = true;
   const myEpoch = session.speechEpoch;
-  const { text, voiceName, onDone, effect = 'normal' } = session.ttsQueue.shift();
+  const { text, voiceName, onDone, effect = 'normal', rateOverride = null } = session.ttsQueue.shift();
   let completedNormally = false;
 
   try {
-    const resource = await synthesizeVoiceResource(text, voiceName, getSessionRate(session), { effect });
+    const resource = await synthesizeVoiceResource(text, voiceName, rateOverride || getSessionRate(session), { effect });
     // Abort stale audio if interrupted while synthesizing
     if (session.destroyed || session.speechEpoch !== myEpoch) {
       resource?.metadata?.kill?.();
@@ -570,6 +570,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
             voiceName: outcome.voiceNameOverride || null,
             forceVoice: Boolean(outcome.forceVoice),
             effect: outcome.effect || 'normal',
+            rateOverride: outcome.rateOverride || null,
           });
         }
         if (session.textChannel) {
