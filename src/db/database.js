@@ -212,6 +212,16 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
       created_by TEXT,
       created_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS game_invite_ids (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL,
+      channel_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      author_name TEXT NOT NULL,
+      game_id TEXT NOT NULL,
+      created_at INTEGER NOT NULL
+    );
   `);
 
   // Safe migrations for existing SQLite databases
@@ -468,6 +478,23 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
   `);
   const stmtListQuotesAll = db.prepare('SELECT * FROM member_quotes WHERE guild_id = ? ORDER BY created_at DESC LIMIT ?');
   const stmtListQuotesUser = db.prepare('SELECT * FROM member_quotes WHERE guild_id = ? AND user_id = ? ORDER BY created_at DESC LIMIT ?');
+
+  const stmtSaveGameId = db.prepare(`
+    INSERT INTO game_invite_ids (guild_id, channel_id, user_id, author_name, game_id, created_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `);
+  const stmtLatestGameIdAll = db.prepare(`
+    SELECT * FROM game_invite_ids WHERE guild_id = ? ORDER BY created_at DESC, id DESC LIMIT 1
+  `);
+  const stmtLatestGameIdCh = db.prepare(`
+    SELECT * FROM game_invite_ids WHERE guild_id = ? AND channel_id = ? ORDER BY created_at DESC, id DESC LIMIT 1
+  `);
+  const stmtLatestGameIdUser = db.prepare(`
+    SELECT * FROM game_invite_ids WHERE guild_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1
+  `);
+  const stmtLatestGameIdChUser = db.prepare(`
+    SELECT * FROM game_invite_ids WHERE guild_id = ? AND channel_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1
+  `);
 
   function mapSos(row) {
     if (!row) return null;
@@ -948,6 +975,27 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
         ? stmtListQuotesUser.all(guildId, userId, Math.max(1, Math.trunc(limit)))
         : stmtListQuotesAll.all(guildId, Math.max(1, Math.trunc(limit)));
       return rows.map((r) => ({ ...r }));
+    },
+
+    saveGameInviteId({ guildId, channelId, userId, authorName, gameId, createdAt = Date.now() }) {
+      const res = stmtSaveGameId.run(
+        guildId,
+        channelId,
+        userId,
+        String(authorName ?? 'Giocatore').trim().slice(0, 80),
+        String(gameId ?? '').trim(),
+        Math.trunc(createdAt),
+      );
+      return { id: Number(res.lastInsertRowid), guild_id: guildId, channel_id: channelId, user_id: userId, author_name: authorName, game_id: gameId, created_at: createdAt };
+    },
+
+    getLatestGameInviteId(guildId, { channelId = null, userId = null } = {}) {
+      let row;
+      if (channelId && userId) row = stmtLatestGameIdChUser.get(guildId, channelId, userId);
+      else if (channelId) row = stmtLatestGameIdCh.get(guildId, channelId);
+      else if (userId) row = stmtLatestGameIdUser.get(guildId, userId);
+      else row = stmtLatestGameIdAll.get(guildId);
+      return row ? { ...row } : null;
     },
 
     close() {

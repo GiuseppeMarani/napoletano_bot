@@ -1,4 +1,4 @@
-import { AttachmentBuilder, PermissionFlagsBits } from 'discord.js';
+import { AttachmentBuilder, ChannelType, PermissionFlagsBits } from 'discord.js';
 import { ALL_DISTRICTS_CHOICES } from '../data/robrunData.js';
 import { summarizeRecentGuildActivity } from './chatSummaryService.js';
 import {
@@ -6,9 +6,11 @@ import {
   findBestRole,
   findBestVoiceChannel,
   findRelativeVoiceChannel,
+  scoreFuzzyMatch,
 } from './discordFuzzy.js';
 import { sendDirectMessage } from './dmService.js';
 import { analyzeEnemyIntel, recordEnemySighting } from './enemyIntelService.js';
+import { findLatestGameInviteId, formatInviteIdForSpeech } from './gameIdService.js';
 import { normalizeItalianNumbers } from './italianNumbers.js';
 import { normalizeNeapolitanToItalian } from './neapolitanService.js';
 import { pickQuizQuestion } from './quizService.js';
@@ -115,7 +117,23 @@ function parseQty(raw) {
   return SMALL_NUM_WORDS[s] ?? null;
 }
 
-const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|raduna|riunisci|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad)|di\s+(?:a|ad)|dì\s+(?:a|ad)|vai\s+a\s+dire|manda\s+a\s+dire|avvisa|comunica|riferisci|scrivi\s+in\s+privato|manda\s+un\s+dm|chiedi\s+(?:a|ad|in|nel|nella)|chiudi\s+(?:la|il)|blocca\s+(?:la|il)|riapri\s+(?:la|il)|sblocca\s+(?:la|il)|traduci\s+in|ricordami|metti\s+(?:un\s+)?timer|registra\s+(?:il\s+)?briefing|inizia\s+(?:il\s+)?briefing|fine\s+briefing|stampa\s+(?:il\s+)?verbale|debrief|salva\s+(?:la\s+|questa\s+)?perla|imita|rispondi\s+come\s+farebbe|ascolta\s+tutti\s+e\s+(?:due|2)|fai\s+da\s+arbitro|segna\s+base|mostra\s+(?:la\s+)?mappa|abbiamo\s+avvistato)\b/i;
+function findBestTextChannel(guild, rawName) {
+  if (!guild?.channels?.cache || !rawName) return null;
+  const target = String(rawName).trim();
+  let best = null;
+  let bestScore = 0;
+  for (const ch of guild.channels.cache.values()) {
+    if (ch.type !== ChannelType.GuildText) continue;
+    const score = scoreFuzzyMatch(target, ch.name);
+    if (score > bestScore) {
+      bestScore = score;
+      best = ch;
+    }
+  }
+  return bestScore >= 55 ? best : null;
+}
+
+const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|raduna|riunisci|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad)|di\s+(?:a|ad)|dì\s+(?:a|ad)|vai\s+a\s+dire|manda\s+a\s+dire|avvisa|comunica|riferisci|scrivi\s+in\s+privato|manda\s+un\s+dm|chiedi\s+(?:a|ad|in|nel|nella)|chiudi\s+(?:la|il)|blocca\s+(?:la|il)|riapri\s+(?:la|il)|sblocca\s+(?:la|il)|traduci\s+in|ricordami|metti\s+(?:un\s+)?timer|registra\s+(?:il\s+)?briefing|inizia\s+(?:il\s+)?briefing|fine\s+briefing|stampa\s+(?:il\s+)?verbale|debrief|salva\s+(?:la\s+|questa\s+)?perla|imita|rispondi\s+come\s+farebbe|ascolta\s+tutti\s+e\s+(?:due|2)|fai\s+da\s+arbitro|segna\s+base|mostra\s+(?:la\s+)?mappa|abbiamo\s+avvistato|leggi\s+l'?(?:ultimo\s+)?id|ultimo\s+id|codice\s+invito)\b/i;
 
 export function looksLikeVoiceAction(rawQuery) {
   const q = fixGluedVoiceWords(String(rawQuery ?? '').trim());
@@ -125,6 +143,19 @@ export function looksLikeVoiceAction(rawQuery) {
 export function parseVoiceAction(rawQuery) {
   const q = fixGluedVoiceWords(String(rawQuery ?? '').trim().replace(/[.!?]+$/g, ''));
   if (!q) return null;
+
+  // 0. Read latest 8-digit in-game invite ID from text channels
+  const idMatch = q.match(/^(?:(?:leggi|leggimi|dimmi|dammi|ripeti|qual\s+[eè]|quale\s+[eè]|trova)\s+(?:l[' ]?\s*)?)?(?:ultimo\s+id|id\s+per\s+invitare|id\s+invito|codice\s+invito|id\s+(?:da\s+|di\s+)?8\s+cifre|id(?:\s+in\s+game|\s+mandato|\s+inviato|\s+in\s+chat)?)(?:\s+(?:di|mandato\s+da|inviato\s+da)\s+([a-z0-9_.-]+))?(?:\s+(?:in|nel\s+canale|su)\s+([a-z0-9_ -]+))?$/i);
+  if (idMatch) {
+    const rawUser = idMatch[1]?.trim() || null;
+    const rawCh = idMatch[2]?.trim() || null;
+    const ignoreCh = rawCh && /^(?:chat|testo|canale\s+testuale|game|gioco)$/i.test(rawCh);
+    return {
+      type: 'read_game_id',
+      targetName: rawUser && !/^(?:8\s+cifre|gioco|chat)$/i.test(rawUser) ? cleanTarget(rawUser) : null,
+      channelName: ignoreCh ? null : rawCh,
+    };
+  }
 
   // A. Stealth mode toggle
   if (/\b(?:modalit[aà]\s+stealth|solo\s+in\s+chat|rispondi(?:mi)?\s+solo\s+in\s+chat|attiva\s+stealth|stai\s+in\s+silenzio)\b/i.test(q)) {
@@ -477,6 +508,43 @@ export async function executeVoiceAction(
 ) {
   const me = guild.members.me ?? await guild.members.fetchMe().catch(() => null);
   const settings = db.getGuildSettings(guild.id);
+
+  // 0. Read latest 8-digit in-game invite ID from text channels
+  if (action.type === 'read_game_id') {
+    let targetUserId = null;
+    if (action.targetName) {
+      const targetMember = await findBestMember(guild, action.targetName, { db, preferVoice: true });
+      if (!targetMember) {
+        return { ok: false, title: 'Utente non trovato', message: `Non trovo nessun utente simile a "${action.targetName}".` };
+      }
+      targetUserId = targetMember.id;
+    }
+
+    const targetChannel = action.channelName ? findBestTextChannel(guild, action.channelName) : null;
+    const found = await findLatestGameInviteId({
+      guild,
+      db,
+      preferredTextChannel: textChannel,
+      targetChannel,
+      targetUserId,
+    });
+
+    if (!found) {
+      return {
+        ok: false,
+        title: 'Nessun ID trovato',
+        message: 'Non ho trovato nessun ID da 8 cifre nei messaggi recenti. Assicurati che sia stato scritto in chat e che Message Content Intent sia attivo.',
+      };
+    }
+
+    const spokenDigits = formatInviteIdForSpeech(found.gameId);
+    return {
+      ok: true,
+      title: `🎮 ID Invito — ${found.gameId}`,
+      message: `L'ultimo ID inviato da ${found.authorName} è: ${spokenDigits}. Ripeto: ${spokenDigits}.`,
+      embedDescription: `ID invito in-game di **${found.authorName}**: \`${found.gameId}\` (in <#${found.channelId}>)`,
+    };
+  }
 
   // A. Stealth mode toggle
   if (action.type === 'stealth_toggle') {

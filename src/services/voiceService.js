@@ -575,7 +575,7 @@ async function processUserAudio(session, userId, pcmBuffer) {
         if (session.textChannel) {
           const embed = createBaseEmbed(settings.style, outcome.ok ? COLORS.success : COLORS.war)
             .setTitle(`🛠️ ${outcome.title}`)
-            .setDescription(outcome.message)
+            .setDescription(outcome.embedDescription || outcome.message)
             .addFields({ name: 'Comando vocale', value: `<@${userId}>: "${truncate(query, 240)}"`, inline: false });
           const payload = { embeds: [embed] };
           if (outcome.files?.length > 0) payload.files = outcome.files;

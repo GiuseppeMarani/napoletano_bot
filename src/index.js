@@ -4,6 +4,7 @@ import { commandsByName } from './commands/index.js';
 import { createDatabase } from './db/database.js';
 import { handleButtonInteraction } from './interactions/buttons.js';
 import { initAntiNuke } from './services/antiNukeService.js';
+import { extractGameInviteId } from './services/gameIdService.js';
 import { warmUpResearchCache } from './services/researchService.js';
 import { startScheduler } from './services/scheduler.js';
 import { warmUpLocalStt } from './services/sttService.js';
@@ -101,10 +102,28 @@ function wireClientEvents(client) {
     }
   });
 
-  // Auto screenshot scanner in #scanner channels or when mentioning the bot with an image
+  // Capture 8-digit in-game invite IDs + auto screenshot scanner
   client.on(Events.MessageCreate, async (message) => {
     try {
-      if (!message.guild || message.author?.bot || message.attachments.size === 0) return;
+      if (!message.guild || message.author?.bot) return;
+
+      // 1. Always capture any 8-digit in-game invite ID written in text channels
+      if (message.content) {
+        const gameId = extractGameInviteId(message.content);
+        if (gameId) {
+          db.saveGameInviteId({
+            guildId: message.guild.id,
+            channelId: message.channel.id,
+            userId: message.author.id,
+            authorName: message.member?.displayName || message.author.username,
+            gameId,
+            createdAt: message.createdTimestamp || Date.now(),
+          });
+        }
+      }
+
+      // 2. Auto screenshot scanner in #scanner channels or when mentioning the bot with an image
+      if (message.attachments.size === 0) return;
       const isScannerCh = String(message.channel?.name || '').toLowerCase().includes('scanner');
       const isMentioned = client.user ? message.mentions.has(client.user) : false;
       if (!isScannerCh && !isMentioned) return;

@@ -29,6 +29,7 @@ import { evaluateRaidRoi } from '../src/services/raidRoiService.js';
 import { analyzeEnemyIntel, recordEnemySighting } from '../src/services/enemyIntelService.js';
 import { renderTacticalMapPng } from '../src/services/tacticalMapService.js';
 import { parseVisionJson } from '../src/services/visionScannerService.js';
+import { extractGameInviteId, formatInviteIdForSpeech } from '../src/services/gameIdService.js';
 import { createDatabase } from '../src/db/database.js';
 import { commands } from '../src/commands/index.js';
 
@@ -1066,6 +1067,55 @@ test('advanced AI & rare features: italianNumbers, intentRouter, raidROI, enemyI
   assert.equal(parseVoiceAction('mostra la mappa tattica')?.type, 'map_show');
   assert.equal(parseVoiceAction('abbiamo avvistato i XYZ a Rivertown')?.type, 'enemy_sighting');
   assert.equal(parseVoiceAction('a che ora giocano i XYZ')?.type, 'enemy_intel');
+});
+
+test('gameIdService: extracts exact 8-digit invite IDs, formats for speech, persists & parses voice action', () => {
+  assert.equal(extractGameInviteId('48291037'), '48291037');
+  assert.equal(extractGameInviteId('il mio id è 1234 5678 invitatemi'), '12345678');
+  assert.equal(extractGameInviteId('id: 9876-5432'), '98765432');
+  assert.equal(extractGameInviteId('<@1585444524589842624> entra'), null);
+  assert.equal(extractGameInviteId('https://example.com/12345678'), null);
+  assert.equal(extractGameInviteId('1234567'), null);
+  assert.equal(extractGameInviteId('123456789'), null);
+  assert.equal(extractGameInviteId('<t:1766570000:R>'), null);
+
+  assert.equal(formatInviteIdForSpeech('48291037'), '4 8, 2 9, 1 0, 3 7');
+
+  const db = createDatabase(':memory:');
+  try {
+    db.saveGameInviteId({ guildId: 'g1', channelId: 'c1', userId: 'u1', authorName: 'Ciro', gameId: '11223344', createdAt: 1000 });
+    db.saveGameInviteId({ guildId: 'g1', channelId: 'c2', userId: 'u2', authorName: 'Marco', gameId: '55667788', createdAt: 2000 });
+    assert.equal(db.getLatestGameInviteId('g1')?.game_id, '55667788');
+    assert.equal(db.getLatestGameInviteId('g1', { userId: 'u1' })?.game_id, '11223344');
+    assert.equal(db.getLatestGameInviteId('g1', { channelId: 'c1' })?.game_id, '11223344');
+  } finally {
+    db.close();
+  }
+
+  assert.deepEqual(parseVoiceAction("leggi l'ultimo id"), {
+    type: 'read_game_id',
+    targetName: null,
+    channelName: null,
+  });
+  assert.deepEqual(parseVoiceAction("dimmi l'ultimo id di Marco"), {
+    type: 'read_game_id',
+    targetName: 'Marco',
+    channelName: null,
+  });
+  assert.deepEqual(parseVoiceAction("qual è l'id per invitare"), {
+    type: 'read_game_id',
+    targetName: null,
+    channelName: null,
+  });
+  assert.deepEqual(parseVoiceAction('ultimo id in generale'), {
+    type: 'read_game_id',
+    targetName: null,
+    channelName: 'generale',
+  });
+  assert.deepEqual(
+    validateRoutedAction({ type: 'read_game_id', targetName: 'Marco', channelName: null }),
+    { type: 'read_game_id', targetName: 'Marco', channelName: null },
+  );
 });
 
 test('commands: all 15 slash commands are valid and satisfy Discord limits', () => {

@@ -1,4 +1,4 @@
-const ACTION_SIGNAL_REGEX = /\b(?:sposta\w*|porta\w*|metti\w*|togli\w*|leva\w*|dai|assegna\w*|ruol[oi]|canal[ei]|stanz[ae]|vocale|privato|dm|scrivi\w*|manda\w*|avvisa\w*|dici|di\s+a|chiedi\w*|chiudi\w*|blocca\w*|apri\w*|riapri\w*|sblocca\w*|stealth|silenzio|voce|lento|veloce|traduci\w*|inglese|spagnolo|francese|tedesco|russo|portoghese|magazzino|scorte|sbloccato|lenny|ricordati|ricordami|timer|sorteggia\w*|scegli\w*|testa\s+o\s+croce|dado|quiz|domanda|perso|riassumi\w*|briefing|verbale|avvistato|avvistati|nemici|debrief|lezione|errore|arbitro|decidi|litig\w*|imita\w*|come\s+farebbe|perla|tormentone|mappa|pin|segna\w*|sos|succede|stanno\s+facendo)\b/i;
+const ACTION_SIGNAL_REGEX = /\b(?:sposta\w*|porta\w*|metti\w*|togli\w*|leva\w*|dai|assegna\w*|ruol[oi]|canal[ei]|stanz[ae]|vocale|privato|dm|scrivi\w*|manda\w*|avvisa\w*|dici|di\s+a|chiedi\w*|chiudi\w*|blocca\w*|apri\w*|riapri\w*|sblocca\w*|stealth|silenzio|voce|lento|veloce|traduci\w*|inglese|spagnolo|francese|tedesco|russo|portoghese|magazzino|scorte|sbloccato|lenny|ricordati|ricordami|timer|sorteggia\w*|scegli\w*|testa\s+o\s+croce|dado|quiz|domanda|perso|riassumi\w*|briefing|verbale|avvistato|avvistati|nemici|debrief|lezione|errore|arbitro|decidi|litig\w*|imita\w*|come\s+farebbe|perla|tormentone|mappa|pin|segna\w*|sos|succede|stanno\s+facendo|id|codice|invit\w*|cifr\w*)\b/i;
 
 const ALLOWED_ACTION_TYPES = new Set([
   'stealth_toggle',
@@ -35,6 +35,7 @@ const ALLOWED_ACTION_TYPES = new Set([
   'map_show',
   'enemy_sighting',
   'enemy_intel',
+  'read_game_id',
 ]);
 
 export function hasPotentialActionSignal(query) {
@@ -158,6 +159,12 @@ export function validateRoutedAction(obj) {
         : null;
     case 'enemy_intel':
       return obj.clanName ? { type, clanName: String(obj.clanName).trim() } : null;
+    case 'read_game_id':
+      return {
+        type,
+        targetName: obj.targetName ? String(obj.targetName).trim() : null,
+        channelName: obj.channelName ? String(obj.channelName).trim() : null,
+      };
     default:
       return null;
   }
@@ -188,6 +195,7 @@ const ROUTER_SYSTEM_PROMPT = [
   '{"type":"map_show"}',
   '{"type":"enemy_sighting","clanName":"clan","district":"distretto"}',
   '{"type":"enemy_intel","clanName":"clan"}',
+  '{"type":"read_game_id","targetName":"nome o null","channelName":"canale o null"}',
   '{"type":"chat_recap"}',
   '{"type":"quiz_start"}',
 ].join('\n');
