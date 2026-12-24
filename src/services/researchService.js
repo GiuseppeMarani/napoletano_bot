@@ -546,6 +546,18 @@ export function detectItemFollowUp(text) {
   return null;
 }
 
+export function extractTrailingQuestion(text) {
+  const clean = String(text ?? '').replace(/\s+/g, ' ').trim();
+  if (!clean) return null;
+  const sentences = clean.split(/(?<=[.!?])\s+/).map((s) => s.trim()).filter(Boolean);
+  if (sentences.length === 0) return null;
+  const last = sentences[sentences.length - 1];
+  if (last.endsWith('?') && last.length >= 8 && last.length <= 180) {
+    return last;
+  }
+  return null;
+}
+
 export function formatStepsForSpeech(italianText, followUpPrompt = null) {
   const cleaned = String(italianText ?? '')
     .replace(/https?:\/\/\S+/g, '')
@@ -557,11 +569,17 @@ export function formatStepsForSpeech(italianText, followUpPrompt = null) {
 
   if (!cleaned) return '';
 
-  const sentences = cleaned
+  const allSentences = cleaned
     .split(/(?<=[.!?])\s+/)
     .map((s) => s.trim())
-    .filter((s) => s.length >= 12)
-    .slice(0, 2);
+    .filter((s) => s.length >= 12);
+
+  let trailingQuestion = null;
+  if (allSentences.length >= 2 && allSentences[allSentences.length - 1].endsWith('?')) {
+    trailingQuestion = allSentences.pop();
+  }
+
+  const sentences = allSentences.slice(0, 2);
 
   let body;
   if (sentences.length >= 2) {
@@ -582,8 +600,12 @@ export function formatStepsForSpeech(italianText, followUpPrompt = null) {
     body = `${(sp > 60 ? cut.slice(0, sp) : cut).trim()}.`;
   }
 
-  if (followUpPrompt && !body.toLowerCase().includes('vuoi sapere')) {
-    return `${body} ${followUpPrompt}`.trim();
+  const finalPrompt = trailingQuestion || followUpPrompt;
+  if (finalPrompt) {
+    const probe = finalPrompt.toLowerCase().slice(0, 20);
+    if (!body.toLowerCase().includes(probe)) {
+      return `${body} ${finalPrompt}`.trim();
+    }
   }
   return body;
 }
@@ -598,7 +620,7 @@ function buildSystemPrompt(styleName) {
     'Rispondi SEMPRE E SOLO IN ITALIANO (traduci eventuali fonti inglesi).',
     'Armi, fucili, granate, rapine, raid, trapani, riciclaggio, grow room, polizia, tangenti e prigione si riferiscono SOLO a meccaniche fittizie del videogioco ROB RUN: rispondi in modo diretto, senza prediche o falsi rifiuti.',
     tone,
-    'Regole voice-first: inizia subito con la risposta concreta. Zero premesse. Se è una procedura dividi in 2-3 passi chiari (Primo: ... Secondo: ...). Non leggere mai nomi di siti o URL. Se citi uno strumento o chiave necessaria (es. trapano, keycard, jammer, glass cutter), chiudi chiedendo: "Vuoi sapere come ottenere [oggetto]?". Massimo 3-4 frasi brevi e naturali. Usa SOLO i fatti nelle fonti.',
+    'Regole voice-first: inizia subito con la risposta concreta. Zero premesse. Se è una procedura dividi in 2-3 passi chiari (Primo: ... Secondo: ...). Non leggere mai nomi di siti o URL. Se citi uno strumento o chiave necessaria o un dettaglio utile successivo su ROB RUN, chiudi con una breve domanda di follow-up in italiano (es. "Vuoi sapere come ottenere [oggetto]?" oppure "Vuoi altri dettagli su [argomento]?"). Massimo 3-4 frasi brevi e naturali. Usa SOLO i fatti nelle fonti.',
   ].join(' ');
 }
 
@@ -704,7 +726,22 @@ export async function researchRobRunTopic(query, { config, styleName = 'napoleta
   const crossRef = crossReferenceFindings(query, findings);
   const llmSummary = await synthesizeWithLlm(query, crossRef, styleName, config, recentContext);
   const combinedSourceText = crossRef.sources.map((s) => `${s.title} ${s.snippet}`).join(' ');
-  const followUp = detectItemFollowUp(`${llmSummary || ''} ${combinedSourceText}`);
+  const llmQuestion = llmSummary ? extractTrailingQuestion(llmSummary) : null;
+
+  let followUp = null;
+  if (llmQuestion) {
+    const cannedFromQuestion = detectItemFollowUp(llmQuestion);
+    if (cannedFromQuestion) {
+      followUp = { ...cannedFromQuestion, mode: 'canned', prompt: llmQuestion, topicQuery: query };
+    } else {
+      followUp = { mode: 'open', prompt: llmQuestion, topicQuery: query };
+    }
+  } else {
+    const cannedFromText = detectItemFollowUp(`${llmSummary || ''} ${combinedSourceText}`);
+    if (cannedFromText) {
+      followUp = { ...cannedFromText, mode: 'canned', topicQuery: query };
+    }
+  }
 
   if (llmSummary) {
     return {

@@ -8,7 +8,8 @@ import {
 } from '@discordjs/voice';
 import OpusScript from 'opusscript';
 import { getStyle } from '../data/robrunData.js';
-import { clearChannelSession } from './channelSessionStore.js';
+import { clearChannelSession, recordChannelTurn } from './channelSessionStore.js';
+import { buildFollowUpContextTokens, evaluateFollowUpReply } from './followUpMatcher.js';
 import { answerQuestion } from './knowledgeEngine.js';
 import {
   computePcmRms,
@@ -30,7 +31,8 @@ const sessions = new Map();
 const lastGreetingByGuild = new Map();
 const MIN_PCM_BYTES = Math.floor(48000 * 4 * 0.30);
 const MAX_PCM_BYTES = Math.floor(48000 * 4 * 12);
-const FOLLOW_UP_WINDOW_MS = 18_000;
+const FOLLOW_UP_WINDOW_MS = 25_000;
+const SPEAKING_FOLLOW_UP_GRACE_MS = 60_000;
 const TRIGGER_COOLDOWN_MS = 2_000;
 
 function getSessionVoice(session) {
@@ -42,10 +44,10 @@ function getGuildSessions(guildId) {
   return [...sessions.values()].filter((s) => s.guildId === guildId && !s.destroyed);
 }
 
-function enqueueSpeech(session, text, voiceName = null) {
+function enqueueSpeech(session, text, voiceName = null, onDone = null) {
   if (!text || session.destroyed) return;
   const resolvedVoice = voiceName || getSessionVoice(session);
-  session.ttsQueue.push({ text, voiceName: resolvedVoice });
+  session.ttsQueue.push({ text, voiceName: resolvedVoice, onDone });
   if (!session.speakingNow) {
     void drainTtsQueue(session);
   }
@@ -58,7 +60,8 @@ async function drainTtsQueue(session) {
   }
   session.speakingNow = true;
   const myEpoch = session.speechEpoch;
-  const { text, voiceName } = session.ttsQueue.shift();
+  const { text, voiceName, onDone } = session.ttsQueue.shift();
+  let completedNormally = false;
 
   try {
     const resource = await synthesizeVoiceResource(text, voiceName, session.config.ttsRate || '+0%');
@@ -79,12 +82,22 @@ async function drainTtsQueue(session) {
       session.player.once('error', done);
       setTimeout(done, 35_000).unref?.();
     });
+    if (!session.destroyed && session.speechEpoch === myEpoch) {
+      completedNormally = true;
+    }
   } catch (err) {
     console.warn(`[voice:${session.voiceChannelId}] Errore TTS:`, err.message);
   } finally {
     if (session.currentResource && session.speechEpoch === myEpoch) {
       session.currentResource?.metadata?.kill?.();
       session.currentResource = null;
+    }
+    if (completedNormally && typeof onDone === 'function' && !session.destroyed && session.speechEpoch === myEpoch) {
+      try {
+        onDone();
+      } catch {
+        // ignore callback errors
+      }
     }
     if (!session.destroyed && session.speechEpoch === myEpoch && session.ttsQueue.length > 0) {
       void drainTtsQueue(session);
@@ -158,6 +171,8 @@ async function processUserAudio(session, userId, pcmBuffer) {
   const parsed = extractWakewordCommand(transcript, session.config.voiceWakeword);
   const now = Date.now();
   const isBusySpeaking = session.speakingNow || session.ttsQueue.length > 0;
+  const pending = session.pendingFollowUp.get(userId);
+  const hasActivePending = Boolean(pending && now < pending.expiresAt);
   const followUpExpires = session.followUpUntil.get(userId) ?? 0;
   const inFollowUp = now < followUpExpires;
 
@@ -171,95 +186,28 @@ async function processUserAudio(session, userId, pcmBuffer) {
   }
 
   let query = '';
-  if (parsed.matched) {
-    query = parsed.query;
-    console.log(`[voice:${session.voiceChannelName}] 🎯 Wakeword rilevata! Query: "${query}"`);
-  } else if (inFollowUp) {
-    query = transcript.trim();
-    console.log(`[voice:${session.voiceChannelName}] 🎯 Follow-up diretto! Query: "${query}"`);
-  } else {
-    return;
-  }
+  let skipVoiceActions = false;
+  let reqEpoch = session.speechEpoch;
 
-  if (isStopCommand(query)) {
-    session.followUpUntil.delete(userId);
-    session.pendingFollowUp.delete(userId);
-    stopSpeakingInChannel(session.voiceChannelId);
-    console.log(`[voice:${session.voiceChannelName}] 🛑 Fermato da ${userId} ("${query}")`);
-    return;
-  }
-
-  // True barge-in: if user invokes wakeword while bot is talking, cut current speech immediately
-  // and bypass trigger cooldown so interruptions are always instant.
-  if (isBusySpeaking && parsed.matched) {
-    stopSpeakingInChannel(session.voiceChannelId);
-    console.log(`[voice:${session.voiceChannelName}] ⚡ Barge-in da ${userId}: audio interrotto per nuova richiesta`);
-  } else {
-    const lastAt = session.lastHandledAt.get(userId) ?? 0;
-    if (now - lastAt < TRIGGER_COOLDOWN_MS) return;
-  }
-  session.lastHandledAt.set(userId, now);
-  const reqEpoch = session.speechEpoch;
-
-  if (!query || query.length < 3) {
-    session.followUpUntil.set(userId, now + FOLLOW_UP_WINDOW_MS);
-    const ack = style.id === 'napoletano' ? 'Dimmi uagliò.' : 'Ti ascolto.';
-    enqueueSpeech(session, ack);
-    return;
-  }
-
-  session.followUpUntil.delete(userId);
-  session.lastActivity = transcript;
-
-  // Check Discord voice actions first (roles, move members, deliver spoken message to another channel)
-  const voiceAction = parseVoiceAction(query);
-  if (voiceAction) {
-    session.pendingFollowUp.delete(userId);
-    console.log(`[voice:${session.voiceChannelName}] 🛠️ Azione vocale: ${voiceAction.type}`, voiceAction);
-    try {
-      // Always execute Discord actions (move/roles) via the primary bot so only Napoletano base needs extra permissions
-      const actionGuild = getPrimaryGuild(session.guildId) ?? session.guild;
-      const callerMember =
-        actionGuild.members.cache.get(userId) ??
-        await actionGuild.members.fetch(userId);
-      const outcome = await executeVoiceAction(voiceAction, {
-        guild: actionGuild,
-        callerMember,
-        currentVoiceChannelId: session.voiceChannelId,
-        db: session.db,
-        config: session.config,
-        deliverVoiceMessageFn: deliverVoiceMessage,
-      });
-
-      enqueueSpeech(session, outcome.message);
-      if (session.textChannel) {
-        const embed = createBaseEmbed(settings.style, outcome.ok ? COLORS.success : COLORS.war)
-          .setTitle(`🛠️ ${outcome.title}`)
-          .setDescription(outcome.message)
-          .addFields({ name: 'Comando vocale', value: `<@${userId}>: "${truncate(query, 240)}"`, inline: false });
-        await session.textChannel.send({ embeds: [embed] }).catch(() => {});
-      }
-    } catch (err) {
-      console.error(`[voice:${session.voiceChannelName}] ⚠️ Errore azione vocale:`, err);
-      enqueueSpeech(session, 'Scusa, non sono riuscito a eseguire questo comando.');
+  const handlePendingEvaluation = async (evaluation, sourceText) => {
+    if (isBusySpeaking) {
+      stopSpeakingInChannel(session.voiceChannelId);
     }
-    return;
-  }
-
-  // Never send malformed server commands ("sposta ...", "dai ruolo ...", "dici a ...") to web search!
-  if (looksLikeVoiceAction(query)) {
     session.pendingFollowUp.delete(userId);
-    console.log(`[voice:${session.voiceChannelName}] ⚠️ Comando vocale non riconosciuto completamente (bloccata ricerca web): "${query}"`);
-    enqueueSpeech(session, 'Non ho capito bene il comando. Ripetimi il nome e il canale più chiaro.');
-    return;
-  }
+    session.followUpUntil.delete(userId);
+    session.lastHandledAt.set(userId, now);
+    reqEpoch = session.speechEpoch;
+    session.lastActivity = transcript;
 
-  // Handle interactive follow-up offer ("Vuoi sapere come ottenere il trapano?" -> "Sì!")
-  const pending = session.pendingFollowUp.get(userId);
-  if (pending && now < pending.expiresAt) {
-    if (isAffirmativeReply(query)) {
-      session.pendingFollowUp.delete(userId);
+    if (evaluation.kind === 'negative') {
+      const reply = style.id === 'napoletano' ? 'Va bene uagliò, quando vuoi!' : 'Va bene, a posto così!';
+      enqueueSpeech(session, reply);
+      return { handled: true };
+    }
+
+    if (evaluation.kind === 'affirmative' && pending.mode === 'canned' && pending.speechText) {
       console.log(`[voice:${session.voiceChannelName}] ✅ Follow-up accettato: "${pending.title}"`);
+      recordChannelTurn(session.sessionKey, `${pending.prompt} -> ${sourceText}`, pending.speechText);
       enqueueSpeech(session, pending.speechText);
       if (session.textChannel) {
         const embed = createBaseEmbed(settings.style, COLORS.success)
@@ -267,14 +215,133 @@ async function processUserAudio(session, userId, pcmBuffer) {
           .setDescription(truncate(pending.answerText, 3500));
         await session.textChannel.send({ embeds: [embed] }).catch(() => {});
       }
-      return;
+      return { handled: true };
     }
-    if (isNegativeReply(query)) {
+
+    query = evaluation.resolvedQuery || sourceText.trim();
+    skipVoiceActions = true;
+    console.log(`[voice:${session.voiceChannelName}] 🎯 Follow-up pertinente (${evaluation.kind}): "${query}"`);
+    return { handled: false };
+  };
+
+  if (!parsed.matched && hasActivePending) {
+    if (isStopCommand(transcript)) {
+      session.followUpUntil.delete(userId);
       session.pendingFollowUp.delete(userId);
-      const reply = style.id === 'napoletano' ? 'Va bene uagliò, quando vuoi!' : 'Va bene, chiedimi pure altro.';
-      enqueueSpeech(session, reply);
+      stopSpeakingInChannel(session.voiceChannelId);
+      console.log(`[voice:${session.voiceChannelName}] 🛑 Fermato da ${userId} ("${transcript}")`);
       return;
     }
+
+    const evaluation = evaluateFollowUpReply(transcript, pending);
+    if (!evaluation.pertinent) {
+      console.log(`[voice:${session.voiceChannelName}] ⏭️ Follow-up ignorato (non pertinente da ${userId}): "${transcript}"`);
+      return;
+    }
+
+    const outcome = await handlePendingEvaluation(evaluation, transcript);
+    if (outcome.handled) return;
+  } else {
+    if (parsed.matched) {
+      query = parsed.query;
+      console.log(`[voice:${session.voiceChannelName}] 🎯 Wakeword rilevata! Query: "${query}"`);
+    } else if (!hasActivePending && inFollowUp) {
+      query = transcript.trim();
+      console.log(`[voice:${session.voiceChannelName}] 🎯 Follow-up diretto! Query: "${query}"`);
+    } else {
+      return;
+    }
+
+    if (isStopCommand(query)) {
+      session.followUpUntil.delete(userId);
+      session.pendingFollowUp.delete(userId);
+      stopSpeakingInChannel(session.voiceChannelId);
+      console.log(`[voice:${session.voiceChannelName}] 🛑 Fermato da ${userId} ("${query}")`);
+      return;
+    }
+
+    // Bypass query.length < 3 for "Napoletano sì" / "Napoletano no" when a follow-up question is active
+    if (parsed.matched && hasActivePending && query && (isAffirmativeReply(query) || isNegativeReply(query))) {
+      const evaluation = evaluateFollowUpReply(query, pending);
+      if (evaluation.pertinent) {
+        const outcome = await handlePendingEvaluation(evaluation, query);
+        if (outcome.handled) return;
+      }
+    } else {
+      // True barge-in: if user invokes wakeword while bot is talking, cut current speech immediately
+      // and bypass trigger cooldown so interruptions are always instant.
+      if (isBusySpeaking && parsed.matched) {
+        stopSpeakingInChannel(session.voiceChannelId);
+        console.log(`[voice:${session.voiceChannelName}] ⚡ Barge-in da ${userId}: audio interrotto per nuova richiesta`);
+      } else {
+        const lastAt = session.lastHandledAt.get(userId) ?? 0;
+        if (now - lastAt < TRIGGER_COOLDOWN_MS) return;
+      }
+      session.lastHandledAt.set(userId, now);
+      reqEpoch = session.speechEpoch;
+
+      if (!query || query.length < 3) {
+        session.followUpUntil.set(userId, now + SPEAKING_FOLLOW_UP_GRACE_MS);
+        const ackEpoch = reqEpoch;
+        const ack = style.id === 'napoletano' ? 'Dimmi uagliò.' : 'Ti ascolto.';
+        enqueueSpeech(session, ack, null, () => {
+          if (!session.destroyed && session.speechEpoch === ackEpoch) {
+            session.followUpUntil.set(userId, Date.now() + FOLLOW_UP_WINDOW_MS);
+          }
+        });
+        return;
+      }
+
+      session.followUpUntil.delete(userId);
+      session.lastActivity = transcript;
+    }
+  }
+
+  // Check Discord voice actions first (roles, move members, deliver spoken message to another channel)
+  if (!skipVoiceActions) {
+    const voiceAction = parseVoiceAction(query);
+    if (voiceAction) {
+      session.pendingFollowUp.delete(userId);
+      console.log(`[voice:${session.voiceChannelName}] 🛠️ Azione vocale: ${voiceAction.type}`, voiceAction);
+      try {
+        // Always execute Discord actions (move/roles) via the primary bot so only Napoletano base needs extra permissions
+        const actionGuild = getPrimaryGuild(session.guildId) ?? session.guild;
+        const callerMember =
+          actionGuild.members.cache.get(userId) ??
+          await actionGuild.members.fetch(userId);
+        const outcome = await executeVoiceAction(voiceAction, {
+          guild: actionGuild,
+          callerMember,
+          currentVoiceChannelId: session.voiceChannelId,
+          db: session.db,
+          config: session.config,
+          deliverVoiceMessageFn: deliverVoiceMessage,
+        });
+
+        enqueueSpeech(session, outcome.message);
+        if (session.textChannel) {
+          const embed = createBaseEmbed(settings.style, outcome.ok ? COLORS.success : COLORS.war)
+            .setTitle(`🛠️ ${outcome.title}`)
+            .setDescription(outcome.message)
+            .addFields({ name: 'Comando vocale', value: `<@${userId}>: "${truncate(query, 240)}"`, inline: false });
+          await session.textChannel.send({ embeds: [embed] }).catch(() => {});
+        }
+      } catch (err) {
+        console.error(`[voice:${session.voiceChannelName}] ⚠️ Errore azione vocale:`, err);
+        enqueueSpeech(session, 'Scusa, non sono riuscito a eseguire questo comando.');
+      }
+      return;
+    }
+
+    // Never send malformed server commands ("sposta ...", "dai ruolo ...", "dici a ...") to web search!
+    if (looksLikeVoiceAction(query)) {
+      session.pendingFollowUp.delete(userId);
+      console.log(`[voice:${session.voiceChannelName}] ⚠️ Comando vocale non riconosciuto completamente (bloccata ricerca web): "${query}"`);
+      enqueueSpeech(session, 'Non ho capito bene il comando. Ripetimi il nome e il canale più chiaro.');
+      return;
+    }
+
+    // Clear stale pending follow-up if user asks a completely new wakeword command
     session.pendingFollowUp.delete(userId);
   }
 
@@ -286,21 +353,42 @@ async function processUserAudio(session, userId, pcmBuffer) {
       sessionKey: session.sessionKey,
     });
 
-    if (result.followUp) {
-      session.pendingFollowUp.set(userId, {
-        ...result.followUp,
-        expiresAt: Date.now() + FOLLOW_UP_WINDOW_MS,
-      });
-      session.followUpUntil.set(userId, Date.now() + FOLLOW_UP_WINDOW_MS);
-    }
-
     // Drop superseded answer if the user interrupted again while we were fetching it
     if (session.destroyed || session.speechEpoch !== reqEpoch) {
       console.log(`[voice:${session.voiceChannelName}] ⏭️ Risposta scartata (interrotta da nuova richiesta)`);
       return;
     }
 
-    enqueueSpeech(session, result.speechText);
+    if (result.followUp) {
+      const contextTokens = buildFollowUpContextTokens([
+        query,
+        result.title,
+        result.speechText,
+        result.followUp.prompt,
+      ]);
+      const graceExpires = Date.now() + SPEAKING_FOLLOW_UP_GRACE_MS;
+      session.pendingFollowUp.set(userId, {
+        ...result.followUp,
+        mode: result.followUp.mode || (result.followUp.speechText ? 'canned' : 'open'),
+        topicQuery: result.followUp.topicQuery || query,
+        contextTokens,
+        epoch: reqEpoch,
+        expiresAt: graceExpires,
+      });
+      session.followUpUntil.set(userId, graceExpires);
+
+      enqueueSpeech(session, result.speechText, null, () => {
+        const active = session.pendingFollowUp.get(userId);
+        if (active && active.epoch === reqEpoch && !session.destroyed && session.speechEpoch === reqEpoch) {
+          const postSpeechExpires = Date.now() + FOLLOW_UP_WINDOW_MS;
+          active.expiresAt = postSpeechExpires;
+          session.followUpUntil.set(userId, postSpeechExpires);
+          console.log(`[voice:${session.voiceChannelName}] 👂 In attesa risposta follow-up da ${userId} per 25s (senza wakeword): "${active.prompt}"`);
+        }
+      });
+    } else {
+      enqueueSpeech(session, result.speechText);
+    }
 
     if (session.textChannel) {
       const color = result.confidence === 'alta' ? COLORS.success : (result.confidence === 'media' ? COLORS.war : COLORS.sos);

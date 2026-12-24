@@ -3,7 +3,7 @@ import { getChannelContext, recordChannelTurn } from './channelSessionStore.js';
 import { calculateRaid } from './raidCalculator.js';
 import { formatRomeDateTime, getBusinessSitDownStatus, getNextDistrictSitDown, getNextWipe } from './scheduleService.js';
 import { fetchPlayerCount } from './steamService.js';
-import { answerGeneralWithLlm, normalizeText, researchRobRunTopic } from './researchService.js';
+import { answerGeneralWithLlm, extractTrailingQuestion, normalizeText, researchRobRunTopic } from './researchService.js';
 import { cleanSpeechText } from './ttsService.js';
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -422,6 +422,10 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
   // 1. Instant local match (0 network / 0 tokens)
   const local = matchLocalKnowledge(rawQuery, { db, config, guildId });
   if (local) {
+    if (local.followUp) {
+      local.followUp.mode ||= 'canned';
+      local.followUp.topicQuery ||= rawQuery;
+    }
     recordChannelTurn(sessionKey, rawQuery, local.speechText);
     return local;
   }
@@ -446,6 +450,7 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
   if (web.sources.length === 0) {
     const llmReply = await answerGeneralWithLlm(rawQuery, { config, styleName, recentContext });
     if (llmReply) {
+      const trailingQuestion = extractTrailingQuestion(llmReply);
       const result = {
         sourceType: 'local',
         title: `Napoletano — "${rawQuery.slice(0, 60)}"`,
@@ -454,13 +459,23 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
         confidence: 'media',
         confidenceLabel: '🟡 Risposta AI generale (nessuna fonte ROB RUN diretta)',
         sources: [],
-        followUp: null,
+        followUp: trailingQuestion
+          ? { mode: 'open', prompt: trailingQuestion, topicQuery: rawQuery }
+          : null,
         usedLlm: true,
       };
       recordChannelTurn(sessionKey, rawQuery, result.speechText);
       return result;
     }
   }
+
+  const normalizedFollowUp = web.followUp
+    ? {
+        ...web.followUp,
+        mode: web.followUp.mode || (web.followUp.speechText ? 'canned' : 'open'),
+        topicQuery: web.followUp.topicQuery || rawQuery,
+      }
+    : null;
 
   const result = {
     sourceType: 'web_crossref',
@@ -470,7 +485,7 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
     confidence: web.confidence,
     confidenceLabel: web.confidenceLabel,
     sources: web.sources,
-    followUp: web.followUp ?? null,
+    followUp: normalizedFollowUp,
     usedLlm: web.usedLlm,
   };
 

@@ -14,7 +14,8 @@ import { findBestVoiceChannel, findRelativeVoiceChannel, scoreFuzzyMatch } from 
 import { parseVoiceAction, looksLikeVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
 import { parseWorkerTokens } from '../src/config.js';
 import { ChannelType } from 'discord.js';
-import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, formatStepsForSpeech, isAllowedLanguageUrl, stripHtml } from '../src/services/researchService.js';
+import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, extractTrailingQuestion, formatStepsForSpeech, isAllowedLanguageUrl, stripHtml } from '../src/services/researchService.js';
+import { buildFollowUpContextTokens, buildQueryFromFollowUpPrompt, evaluateFollowUpReply } from '../src/services/followUpMatcher.js';
 import { matchLocalKnowledge, normalizeItalianGamingSlang } from '../src/services/knowledgeEngine.js';
 import { createDatabase } from '../src/db/database.js';
 import { commands } from '../src/commands/index.js';
@@ -587,6 +588,89 @@ test('discordFuzzy and voiceActions: fuzzy names/channels, relative move, roles,
   assert.equal(transformMessageForRecipient('lo aspetto in base'), 'ti aspetta in base');
   assert.equal(parseVoiceAction('quanti decoder per una mansion'), null);
   assert.equal(parseVoiceAction('come stai'), null);
+});
+
+test('followUpMatcher: preserves trailing questions, accepts pertinent replies, ignores banter', () => {
+  const llmText = 'Per la banca servono un trapano e la tessera. Entra dal retro quando la sicurezza è bassa. Vuoi sapere come ottenere le USB Hacking Tools?';
+  assert.equal(extractTrailingQuestion(llmText), 'Vuoi sapere come ottenere le USB Hacking Tools?');
+  assert.equal(extractTrailingQuestion('Nessuna domanda finale qui.'), null);
+
+  const speechWithLlmQ = formatStepsForSpeech(llmText);
+  assert.ok(speechWithLlmQ.includes('Primo:'));
+  assert.ok(speechWithLlmQ.includes('Secondo:'));
+  assert.ok(speechWithLlmQ.endsWith('Vuoi sapere come ottenere le USB Hacking Tools?'));
+
+  const cannedPending = {
+    mode: 'canned',
+    prompt: 'Vuoi sapere come ottenere il trapano o la Bank ID Card?',
+    topicQuery: 'come si rapina la banca',
+    contextTokens: buildFollowUpContextTokens(['come si rapina la banca', 'trapano drill bank id card caveau banca']),
+    speechText: 'Primo: sblocca il trapano nell\'albero di Lenny.',
+  };
+
+  // Short 2-char affirmative / negative
+  assert.deepEqual(evaluateFollowUpReply('sì', cannedPending), { pertinent: true, kind: 'affirmative', resolvedQuery: null });
+  assert.deepEqual(evaluateFollowUpReply('si', cannedPending), { pertinent: true, kind: 'affirmative', resolvedQuery: null });
+  assert.deepEqual(evaluateFollowUpReply('ok', cannedPending), { pertinent: true, kind: 'affirmative', resolvedQuery: null });
+  assert.deepEqual(evaluateFollowUpReply('certo dimmi', cannedPending), { pertinent: true, kind: 'affirmative', resolvedQuery: null });
+  assert.deepEqual(evaluateFollowUpReply('no', cannedPending), { pertinent: true, kind: 'negative', resolvedQuery: null });
+  assert.deepEqual(evaluateFollowUpReply('lo so già', cannedPending), { pertinent: true, kind: 'negative', resolvedQuery: null });
+
+  // Open pending prompt converts "sì" into a follow-up query
+  const openPending = {
+    mode: 'open',
+    prompt: 'Vuoi sapere come ottenere le USB Hacking Tools?',
+    topicQuery: 'rapina banca',
+    contextTokens: buildFollowUpContextTokens(['rapina banca', 'usb hacking tools']),
+  };
+  assert.equal(buildQueryFromFollowUpPrompt(openPending.prompt, openPending.topicQuery), 'come ottenere le USB Hacking Tools');
+  const openYes = evaluateFollowUpReply('sì', openPending);
+  assert.equal(openYes.pertinent, true);
+  assert.equal(openYes.kind, 'affirmative');
+  assert.equal(openYes.resolvedQuery, 'come ottenere le USB Hacking Tools');
+
+  // Negative with redirect
+  const redirect = evaluateFollowUpReply('no, dimmi invece dove trovo il jammer', cannedPending);
+  assert.equal(redirect.pertinent, true);
+  assert.equal(redirect.kind, 'related_question');
+  assert.ok(redirect.resolvedQuery.toLowerCase().includes('jammer'));
+
+  // Pertinent related / anaphoric / item pick questions
+  const ctxQ = evaluateFollowUpReply('e quanto costa il trapano?', cannedPending);
+  assert.equal(ctxQ.pertinent, true);
+  assert.equal(ctxQ.kind, 'related_question');
+
+  const anaphoricCost = evaluateFollowUpReply('quanto costa?', cannedPending);
+  assert.equal(anaphoricCost.pertinent, true);
+  assert.equal(anaphoricCost.kind, 'related_question');
+  assert.ok(anaphoricCost.resolvedQuery.toLowerCase().includes('trapano'));
+
+  const anaphoricWhere = evaluateFollowUpReply('dove lo trovo?', cannedPending);
+  assert.equal(anaphoricWhere.pertinent, true);
+  assert.equal(anaphoricWhere.kind, 'related_question');
+  assert.ok(anaphoricWhere.resolvedQuery.toLowerCase().includes('trapano'));
+
+  const directItem = evaluateFollowUpReply('il trapano', cannedPending);
+  assert.equal(directItem.pertinent, true);
+  assert.equal(directItem.kind, 'affirmative');
+
+  const relatedGame = evaluateFollowUpReply('e per il grand hotel?', cannedPending);
+  assert.equal(relatedGame.pertinent, true);
+  assert.equal(relatedGame.kind, 'related_question');
+
+  // Irrelevant teammate voice-chat chatter MUST be ignored
+  const chatter = [
+    'bro coprimi a destra',
+    'aspetta che vado in bagno',
+    'dove sei bro',
+    'ragazzi andiamo al ponte',
+    'oh cazzo mi hanno ucciso',
+    'che lag assurdo',
+    'hai visto quello',
+  ];
+  for (const line of chatter) {
+    assert.equal(evaluateFollowUpReply(line, cannedPending).pertinent, false, `Dovrebbe ignorare: "${line}"`);
+  }
 });
 
 test('commands: all 12 slash commands are valid and satisfy Discord limits', () => {

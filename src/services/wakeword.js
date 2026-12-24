@@ -84,8 +84,8 @@ export function isStopCommand(query) {
   return tokens.length <= 2 && tokens.some((t) => STOP_WORDS_SET.has(t));
 }
 
-const AFFIRMATIVE_REGEX = /^(?:si|sì|certo|vai|dimmi|dimmelo|ok|okay|va bene|spiega|spiegami|dillo|come si prende|come si ottiene|come si trova|come averlo|volontieri|esatto|per favore|assolutamente|ovvio|mostra|vai pure)\b/i;
-const NEGATIVE_REGEX = /^(?:no|no grazie|lascia stare|niente|a posto|non serve|basta cosi|tranquillo|fa niente)\b/i;
+const AFFIRMATIVE_REGEX = /^(?:si|sii|certo|vai|dai|daje|magari|dimmi|dimmelo|ok|okay|va bene|spiega|spiegami|spiegamelo|dillo|come si prende|come si ottiene|come si trova|come averlo|volontieri|esatto|per favore|assolutamente|ovvio|mostra|vai pure|racconta)\b/i;
+const NEGATIVE_REGEX = /^(?:no|no grazie|no ok|no va bene|no basta|lascia stare|niente|a posto|sono a posto|non serve|basta|basta cosi|tranquillo|fa niente|so gia|lo so gia|gia lo so|tutto chiaro|ho capito|va bene cosi)\b/i;
 
 export function isAffirmativeReply(text) {
   const norm = normalize(text);
