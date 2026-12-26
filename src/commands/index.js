@@ -12,6 +12,7 @@ import * as voce from './voce.js';
 import * as dm from './dm.js';
 import * as hub from './hub.js';
 import * as scanner from './scanner.js';
+import * as whatsapp from './whatsapp.js';
 import * as aiuto from './aiuto.js';
 
 export const commands = [
@@ -29,6 +30,7 @@ export const commands = [
   dm,
   hub,
   scanner,
+  whatsapp,
   aiuto,
 ];
 

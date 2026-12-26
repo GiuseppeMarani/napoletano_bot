@@ -1,6 +1,6 @@
 import { normalizeVoiceCommand, parseChannelDest } from './voiceActions.js';
 
-const ACTION_SIGNAL_REGEX = /\b(?:spost\w*|porta\w*|raggiung\w*|metti\w*|togli\w*|leva\w*|dai|assegna\w*|ruol[oi]|canal[ei]|stanz[ae]|vocale|privato|dm|scrivi\w*|manda\w*|avvis\w*|annunci\w*|ragazzi|tutti|gli\s+altri|agli\s+altri|a\s+gli\s+altri|altri\s+canali|altre\s+vocali|dici|digli|dirgli|dille|dirle|di['’]?\s+a\w*|d[iì]\s+a\w*|riferi\w*|comunic\w*|fai\s+sapere|far\s+sapere|vai\s+in|entra\s+in|vai\s+a\s+dire|broadcast|chiedi\w*|chiudi\w*|blocca\w*|apri\w*|riapri\w*|sblocca\w*|stealth|silenzio|zitto|muto|parla\w*|voce|lento|veloce|rallent\w*|acceler\w*|traduci\w*|inglese|spagnolo|francese|tedesco|russo|portoghese|magazzino|scorte|sbloccato|lenny|ricordati|ricordami|timer|sorteggia\w*|scegli\w*|estrai\w*|testa\s+o\s+croce|dado|tira\w*|lancia\w*|quiz|classifica|domanda|perso|riassumi\w*|briefing|verbale|registra\w*|ferma\w*|termina\w*|avvia\w*|inizia\w*|avvistato|avvistati|nemici|debrief|lezione|errore|arbitro|decidi|litig\w*|imita\w*|come\s+farebbe|perla|tormentone|mappa|pin|segna\w*|mostra\w*|sos|allarme|succede|stanno\s+facendo|sotto|sopra|raduna\w*|riunisci\w*|stuta|appiccia|abbasc|ncopp|ngopp|dicc\w*|ricc\w*|miett\w*|famm\w*|messaggio|chat|base|clan|quanti|quante|chi\s+ha|chi\s+fa|id|codice|numero|invit\w*|cifr\w*|detta\w*|leggi\w*|ripeti\w*)\b/i;
+const ACTION_SIGNAL_REGEX = /\b(?:spost\w*|porta\w*|raggiung\w*|metti\w*|togli\w*|leva\w*|dai|assegna\w*|ruol[oi]|canal[ei]|stanz[ae]|vocale|privato|dm|scrivi\w*|manda\w*|avvis\w*|annunci\w*|ragazzi|tutti|gli\s+altri|agli\s+altri|a\s+gli\s+altri|altri\s+canali|altre\s+vocali|dici|digli|dirgli|dille|dirle|di['’]?\s+a\w*|d[iì]\s+a\w*|riferi\w*|comunic\w*|fai\s+sapere|far\s+sapere|vai\s+in|entra\s+in|vai\s+a\s+dire|broadcast|chiedi\w*|chiudi\w*|blocca\w*|apri\w*|riapri\w*|sblocca\w*|stealth|silenzio|zitto|muto|parla\w*|voce|lento|veloce|rallent\w*|acceler\w*|traduci\w*|inglese|spagnolo|francese|tedesco|russo|portoghese|magazzino|scorte|sbloccato|lenny|ricordati|ricordami|timer|sorteggia\w*|scegli\w*|estrai\w*|testa\s+o\s+croce|dado|tira\w*|lancia\w*|quiz|classifica|domanda|perso|riassumi\w*|briefing|verbale|registra\w*|ferma\w*|termina\w*|avvia\w*|inizia\w*|avvistato|avvistati|nemici|debrief|lezione|errore|arbitro|decidi|litig\w*|imita\w*|come\s+farebbe|perla|tormentone|mappa|pin|segna\w*|mostra\w*|sos|allarme|succede|stanno\s+facendo|sotto|sopra|raduna\w*|riunisci\w*|stuta|appiccia|abbasc|ncopp|ngopp|dicc\w*|ricc\w*|miett\w*|famm\w*|messaggio|chat|base|clan|quanti|quante|chi\s+ha|chi\s+fa|id|codice|numero|invit\w*|cifr\w*|detta\w*|leggi\w*|ripeti\w*|whatsapp|qr\s*code|qrcode)\b/i;
 
 const ALLOWED_ACTION_TYPES = new Set([
   'stealth_toggle',
@@ -39,6 +39,7 @@ const ALLOWED_ACTION_TYPES = new Set([
   'enemy_sighting',
   'enemy_intel',
   'read_game_id',
+  'whatsapp_invite',
 ]);
 
 const VOICE_NAME_MAP = {
@@ -325,6 +326,11 @@ export function validateRoutedAction(obj) {
         targetName: obj.targetName ? String(obj.targetName).trim() : null,
         channelName: obj.channelName ? String(obj.channelName).trim() : null,
       };
+    case 'whatsapp_invite': {
+      const rawTarget = obj.targetName ? String(obj.targetName).trim() : '';
+      const isBulk = !rawTarget || /^(?:tutti|tutti\s+quanti|chi\s+manca|nuovi|i\s+nuovi|null)$/i.test(rawTarget);
+      return { type, targetName: isBulk ? null : rawTarget };
+    }
     default:
       return null;
   }
@@ -338,6 +344,7 @@ const ROUTER_SYSTEM_PROMPT = [
   '- Per "sotto/di sotto/stanza sotto/canale sotto/prossimo" usa SEMPRE move_relative con direction:"below" (e "sopra/precedente" -> direction:"above"), MAI move_to_channel.',
   '- Se chi parla si riferisce a sé stesso ("spostami", "mi sposti", "portami", "da me", "qui"), usa targetName:"__self__" o anchorName:"__self__".',
   '- Per leggere o dettare l\'ultimo ID / codice invito da 8 cifre dalla chat usa SEMPRE read_game_id.',
+  '- "invita tutti su whatsapp / manda il qr code whatsapp / invita i nuovi su whatsapp" -> whatsapp_invite (targetName: null per invitare solo chi manca, oppure nome utente specifico).',
   '- "fai un avviso / manda un avviso / dici a tutti che ..." -> broadcast_voice; "dici agli altri / avvisa gli altri canali di/che ..." -> broadcast_voice con "othersOnly":true.',
   '- "dici ai ragazzi della vocale 3 che ... / vai in vocale 2 e digli che ... / avvisa il canale sotto che ..." -> deliver_channel_message.',
   '- "dici a Marco che ..." -> deliver_message.',
@@ -378,6 +385,7 @@ const ROUTER_SYSTEM_PROMPT = [
   '{"type":"enemy_sighting","clanName":"clan","district":"distretto","notes":null}',
   '{"type":"enemy_intel","clanName":"clan"}',
   '{"type":"read_game_id","targetName":"nome o null","channelName":"canale o null"}',
+  '{"type":"whatsapp_invite","targetName":"nome o null"}',
 ].join('\n');
 
 function formatContextBlock(context) {

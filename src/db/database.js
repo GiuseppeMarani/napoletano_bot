@@ -223,6 +223,24 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
       game_id TEXT NOT NULL,
       created_at INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_config (
+      guild_id TEXT PRIMARY KEY,
+      qr_path TEXT,
+      qr_filename TEXT,
+      invite_link TEXT,
+      custom_message TEXT,
+      updated_by TEXT,
+      updated_at INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_invites (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      username TEXT,
+      sent_at INTEGER NOT NULL,
+      PRIMARY KEY (guild_id, user_id)
+    );
   `);
 
   // Safe migrations for existing SQLite databases
@@ -502,6 +520,29 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
   const stmtLatestGameIdChUser = db.prepare(`
     SELECT * FROM game_invite_ids WHERE guild_id = ? AND channel_id = ? AND user_id = ? ORDER BY created_at DESC, id DESC LIMIT 1
   `);
+
+  const stmtGetWhatsappConfig = db.prepare('SELECT * FROM whatsapp_config WHERE guild_id = ?');
+  const stmtUpsertWhatsappConfig = db.prepare(`
+    INSERT INTO whatsapp_config (guild_id, qr_path, qr_filename, invite_link, custom_message, updated_by, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(guild_id) DO UPDATE SET
+      qr_path = excluded.qr_path,
+      qr_filename = excluded.qr_filename,
+      invite_link = excluded.invite_link,
+      custom_message = excluded.custom_message,
+      updated_by = excluded.updated_by,
+      updated_at = excluded.updated_at
+  `);
+  const stmtMarkWhatsappInvite = db.prepare(`
+    INSERT INTO whatsapp_invites (guild_id, user_id, username, sent_at)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(guild_id, user_id) DO UPDATE SET
+      username = excluded.username,
+      sent_at = excluded.sent_at
+  `);
+  const stmtListWhatsappInvites = db.prepare('SELECT * FROM whatsapp_invites WHERE guild_id = ? ORDER BY sent_at DESC');
+  const stmtClearWhatsappInvitesAll = db.prepare('DELETE FROM whatsapp_invites WHERE guild_id = ?');
+  const stmtClearWhatsappInviteOne = db.prepare('DELETE FROM whatsapp_invites WHERE guild_id = ? AND user_id = ?');
 
   function mapSos(row) {
     if (!row) return null;
@@ -1004,6 +1045,48 @@ export function createDatabase(dbPath = './data/napl-bot.sqlite') {
       else if (userId) row = stmtLatestGameIdUser.get(guildId, userId);
       else row = stmtLatestGameIdAll.get(guildId);
       return row ? { ...row } : null;
+    },
+
+    getWhatsappConfig(guildId) {
+      const row = stmtGetWhatsappConfig.get(guildId);
+      return row ? { ...row } : null;
+    },
+
+    upsertWhatsappConfig({ guildId, qrPath, qrFilename, inviteLink = null, customMessage = null, updatedBy = null }) {
+      stmtUpsertWhatsappConfig.run(
+        guildId,
+        qrPath ?? null,
+        qrFilename ?? 'whatsapp-qr.png',
+        inviteLink ?? null,
+        customMessage ?? null,
+        updatedBy ?? null,
+        Date.now(),
+      );
+      return this.getWhatsappConfig(guildId);
+    },
+
+    markWhatsappInviteSent({ guildId, userId, username = null, sentAt = Date.now() }) {
+      stmtMarkWhatsappInvite.run(
+        guildId,
+        userId,
+        username ? String(username).trim().slice(0, 80) : null,
+        Math.trunc(sentAt),
+      );
+    },
+
+    getWhatsappInvitedUserIds(guildId) {
+      return new Set(stmtListWhatsappInvites.all(guildId).map((r) => r.user_id));
+    },
+
+    listWhatsappInvites(guildId) {
+      return stmtListWhatsappInvites.all(guildId).map((r) => ({ ...r }));
+    },
+
+    clearWhatsappInvites(guildId, userId = null) {
+      const res = userId
+        ? stmtClearWhatsappInviteOne.run(guildId, userId)
+        : stmtClearWhatsappInvitesAll.run(guildId);
+      return Number(res.changes ?? 0);
     },
 
     close() {

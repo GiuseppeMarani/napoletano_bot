@@ -22,7 +22,7 @@ if (!config.discordToken) {
 
 const db = createDatabase(config.dbPath);
 
-function createBotClient(withMessageContent = true) {
+function createBotClient({ withMessageContent = true, withGuildMembers = true } = {}) {
   const intents = [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildVoiceStates,
@@ -30,6 +30,9 @@ function createBotClient(withMessageContent = true) {
   ];
   if (withMessageContent) {
     intents.push(GatewayIntentBits.MessageContent);
+  }
+  if (withGuildMembers) {
+    intents.push(GatewayIntentBits.GuildMembers);
   }
   return new Client({ intents });
 }
@@ -176,25 +179,49 @@ process.on('unhandledRejection', (reason) => {
 });
 
 async function start() {
-  try {
-    activeClient = createBotClient(true);
-    wireClientEvents(activeClient);
-    await activeClient.login(config.discordToken);
-  } catch (err) {
-    if (/disallowed intent/i.test(String(err?.message || ''))) {
-      console.warn('⚠️ Message Content Intent non attivo nel Developer Portal: avvio in modalità compatibile (attivalo per riassunti chat completi).');
+  const attempts = [
+    { withMessageContent: true, withGuildMembers: true, warn: null },
+    {
+      withMessageContent: true,
+      withGuildMembers: false,
+      warn: '⚠️ Server Members Intent non attivo nel Developer Portal: attivalo su Napoletano base per vedere il 100% dei membri (es. /whatsapp invita).',
+    },
+    {
+      withMessageContent: false,
+      withGuildMembers: true,
+      warn: '⚠️ Message Content Intent non attivo nel Developer Portal: avvio in modalità compatibile.',
+    },
+    {
+      withMessageContent: false,
+      withGuildMembers: false,
+      warn: '⚠️ Message Content e Server Members Intent non attivi: avvio in modalità compatibile minima.',
+    },
+  ];
+
+  let lastErr = null;
+  for (const attempt of attempts) {
+    try {
+      if (attempt.warn) console.warn(attempt.warn);
+      activeClient = createBotClient({
+        withMessageContent: attempt.withMessageContent,
+        withGuildMembers: attempt.withGuildMembers,
+      });
+      wireClientEvents(activeClient);
+      await activeClient.login(config.discordToken);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (!/disallowed intent/i.test(String(err?.message || ''))) {
+        throw err;
+      }
       try {
         await activeClient?.destroy();
       } catch {
         // ignore
       }
-      activeClient = createBotClient(false);
-      wireClientEvents(activeClient);
-      await activeClient.login(config.discordToken);
-      return;
     }
-    throw err;
   }
+  throw lastErr;
 }
 
 start().catch((err) => {

@@ -17,6 +17,7 @@ import { pickQuizQuestion } from './quizService.js';
 import { parseSpokenReminder } from './reminderParser.js';
 import { renderTacticalMapPng } from './tacticalMapService.js';
 import { resolveTargetLanguage, translateText } from './translateService.js';
+import { inviteMissingMembersToWhatsapp, sendWhatsappQrToMember } from './whatsappService.js';
 import { buildSosMessagePayload } from '../utils/embeds.js';
 
 const CLAN_LEADER_REGEX = /\b(?:davide|juky)\b/i;
@@ -218,7 +219,9 @@ export function normalizeVoiceCommand(rawQuery) {
     .replace(/\bsottocanale\b/gi, 'sotto canale')
     .replace(/\bcanalesotto\b/gi, 'canale sotto')
     .replace(/\bcanalesopra\b/gi, 'canale sopra')
-    .replace(/\ba\s+gli\s+altri\b/gi, 'agli altri');
+    .replace(/\ba\s+gli\s+altri\b/gi, 'agli altri')
+    .replace(/\b(?:whats\s+app|what['’]s\s+app|wazap|wazzap|uozzap|uozzapp)\b/gi, 'whatsapp')
+    .replace(/\b(?:qr\s*code|qrcode|codice\s+qr)\b/gi, 'qr code');
 
   // Strip leading politeness / discourse openers iteratively
   for (let i = 0; i < 3; i++) {
@@ -362,7 +365,7 @@ function findBestTextChannel(guild, rawName) {
   return bestScore >= 55 ? best : null;
 }
 
-const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|raduna|riunisci|sorteggia|scegli|estrai|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad|ai|agli|alle|al|alla|nel|nella|in|tutti)|di['’]?\s+(?:a|ad|ai|agli|alle|al|alla|nel|nella|in|tutti)|d[iì]\s+(?:a|ad|ai|agli|alle|al|alla|nel|nella|in|tutti)|digli|dirgli|dille|dirle|vai\s+a\s+dire|manda\s+a\s+dire|vai\s+(?:in|nel|nella)\s+(?:vocale|canale|stanza)|entra\s+(?:in|nel|nella)\s+(?:vocale|canale|stanza)|fai\s+(?:un\s+)?(?:avviso|annuncio)|manda\s+(?:un\s+)?(?:avviso|annuncio)|lancia\s+(?:un\s+)?(?:avviso|annuncio)|annuncia|avviso|annuncio|fai\s+sapere|avvisa|avverti|comunica|riferisci|scrivi\s+in\s+privato|manda\s+un\s+dm|chiedi\s+(?:a|ad|in|nel|nella)|chiudi\s+(?:la|il|quest[ao]|qui)|blocca\s+(?:la|il|quest[ao]|qui)|riapri\s+(?:la|il|quest[ao]|qui)|sblocca\s+(?:la|il|quest[ao]|qui)|traduci\s+in|ricordami|avvisami|metti\s+(?:un\s+)?timer|rallenta|accelera|registra\s+(?:il\s+)?briefing|inizia\s+(?:il\s+)?briefing|fine\s+briefing|stampa\s+(?:il\s+)?verbale|debrief|salva\s+(?:la\s+|questa\s+)?perla|imita|rispondi\s+come\s+farebbe|ascolta\s+tutti\s+e\s+(?:due|2)|fai\s+da\s+arbitro|segna\s+base|mostra\s+(?:la\s+)?mappa|abbiamo\s+avvistato|abbiamo\s+\d+|ho\s+sbloccato|leggi\s+l'?(?:ultimo\s+)?id|leggimi\s+l'?(?:ultimo\s+)?id|detta|dettami|ultimo\s+id|codice\s+invito)\b/i;
+const ACTION_INTENT_REGEX = /^(?:sposta|spostami|porta|portami|metti|mettimi|manda|mandami|raduna|riunisci|sorteggia|scegli|estrai|dai\s+(?:il\s+)?ruolo|togli\s+(?:il\s+)?ruolo|rimuovi\s+(?:il\s+)?ruolo|leva\s+(?:il\s+)?ruolo|dici\s+(?:a|ad|ai|agli|alle|al|alla|nel|nella|in|tutti)|di['’]?\s+(?:a|ad|ai|agli|alle|al|alla|nel|nella|in|tutti)|d[iì]\s+(?:a|ad|ai|agli|alle|al|alla|nel|nella|in|tutti)|digli|dirgli|dille|dirle|vai\s+a\s+dire|manda\s+a\s+dire|vai\s+(?:in|nel|nella)\s+(?:vocale|canale|stanza)|entra\s+(?:in|nel|nella)\s+(?:vocale|canale|stanza)|fai\s+(?:un\s+)?(?:avviso|annuncio)|manda\s+(?:un\s+)?(?:avviso|annuncio)|lancia\s+(?:un\s+)?(?:avviso|annuncio)|annuncia|avviso|annuncio|fai\s+sapere|avvisa|avverti|comunica|riferisci|scrivi\s+in\s+privato|manda\s+un\s+dm|invita\w*.*whatsapp|(?:manda|invia)\s+(?:il\s+)?qr|chiedi\s+(?:a|ad|in|nel|nella)|chiudi\s+(?:la|il|quest[ao]|qui)|blocca\s+(?:la|il|quest[ao]|qui)|riapri\s+(?:la|il|quest[ao]|qui)|sblocca\s+(?:la|il|quest[ao]|qui)|traduci\s+in|ricordami|avvisami|metti\s+(?:un\s+)?timer|rallenta|accelera|registra\s+(?:il\s+)?briefing|inizia\s+(?:il\s+)?briefing|fine\s+briefing|stampa\s+(?:il\s+)?verbale|debrief|salva\s+(?:la\s+|questa\s+)?perla|imita|rispondi\s+come\s+farebbe|ascolta\s+tutti\s+e\s+(?:due|2)|fai\s+da\s+arbitro|segna\s+base|mostra\s+(?:la\s+)?mappa|abbiamo\s+avvistato|abbiamo\s+\d+|ho\s+sbloccato|leggi\s+l'?(?:ultimo\s+)?id|leggimi\s+l'?(?:ultimo\s+)?id|detta|dettami|ultimo\s+id|codice\s+invito)\b/i;
 
 export function parseChannelDest(rawDest) {
   let cleaned = String(rawDest ?? '')
@@ -388,6 +391,9 @@ export function looksLikeVoiceAction(rawQuery) {
 
 export function getVoiceActionRetryHint(rawQuery) {
   const q = normalizeVoiceCommand(rawQuery);
+  if (/\b(?:whatsapp|qr)\b/i.test(q)) {
+    return 'Dimmi ad esempio: invita tutti su WhatsApp, oppure manda il QR code WhatsApp a Marco.';
+  }
   if (/\b(?:avvis|annunci|broadcast)\b/i.test(q)) {
     return 'Dimmi pure cosa devo annunciare e a chi: ad esempio "avvisa tutti che partiamo" oppure "dici in vocale 3 che arriviamo".';
   }
@@ -421,6 +427,19 @@ export function parseVoiceAction(rawQuery) {
       targetName: rawUser && !/^(?:8\s+cifre|gioco|chat|invitare|invito)$/i.test(rawUser) ? cleanTarget(rawUser) : null,
       channelName: ignoreCh ? null : rawCh,
     };
+  }
+
+  // W. WhatsApp QR Invite (missing-only broadcast or single user)
+  const waMissingRegex = /^(?:invita(?:\s+(?:tutti|tutti\s+quanti|i\s+nuovi|quelli\s+nuovi|tutti\s+quelli\s+nuovi|chi\s+manca|quelli\s+che\s+mancano|tutti\s+quelli\s+che\s+mancano|il\s+clan|il\s+server|i\s+membri))?\s+(?:su|nel\s+gruppo(?:\s+di)?|al\s+gruppo(?:\s+di)?)\s+whatsapp|(?:manda|invia)\s+(?:il\s+)?(?:qr(?:\s+code)?|invito)\s+(?:di\s+)?whatsapp(?:\s+(?:a\s+tutti|a\s+chi\s+manca|ai\s+nuovi|in\s+privato))?|(?:manda|invia)\s+(?:il\s+)?qr(?:\s+code)?\s+(?:a\s+tutti|a\s+chi\s+manca|ai\s+nuovi))$/i;
+  if (waMissingRegex.test(q)) {
+    return { type: 'whatsapp_invite', targetName: null };
+  }
+  const waTargetMatch = q.match(/^(?:invita|manda(?:\s+il)?\s+qr(?:\s+code)?(?:\s+(?:di\s+)?whatsapp)?\s+(?:a|ad)|invia(?:\s+il)?\s+qr(?:\s+code)?(?:\s+(?:di\s+)?whatsapp)?\s+(?:a|ad))\s+(.+?)\s+(?:su|nel\s+gruppo(?:\s+di)?|al\s+gruppo(?:\s+di)?)\s+whatsapp$/i)
+    || q.match(/^(?:manda|invia)\s+(?:il\s+)?qr(?:\s+code)?(?:\s+(?:di\s+)?whatsapp)?\s+(?:a|ad)\s+(.+)$/i);
+  if (waTargetMatch) {
+    const rawTarget = cleanTarget(waTargetMatch[1]);
+    const isAllOrMissing = /^(?:tutti|tutti\s+quanti|i\s+nuovi|quelli\s+nuovi|chi\s+manca|quelli\s+che\s+mancano|tutti\s+quelli\s+che\s+mancano|il\s+clan|il\s+server|i\s+membri)$/i.test(rawTarget);
+    return { type: 'whatsapp_invite', targetName: isAllOrMissing ? null : rawTarget };
   }
 
   // A. Stealth mode toggle
@@ -862,6 +881,66 @@ export async function executeVoiceAction(
       message: `Ti detto l'ultimo ID inviato da ${found.authorName}: ${spokenDigits}. Ripeto: ${spokenDigits}.`,
       embedDescription: `ID invito in-game di **${found.authorName}**: \`${found.gameId}\` (in <#${found.channelId}>)`,
       rateOverride: '-15%',
+    };
+  }
+
+  // W. WhatsApp QR Code Invite (only missing members, or single target)
+  if (action.type === 'whatsapp_invite') {
+    const canInvite =
+      hasMemberPermission(callerMember, PermissionFlagsBits.ManageGuild) ||
+      isClanLeader(callerMember, { db, guildId: guild.id });
+    if (!canInvite) {
+      return {
+        ok: false,
+        title: 'Permesso negato',
+        message: 'Solo gli admin o i capi del clan possono inviare il QR code WhatsApp.',
+      };
+    }
+
+    if (action.targetName) {
+      const target = await findBestMember(guild, action.targetName, { db, preferVoice: false });
+      if (!target) {
+        return { ok: false, title: 'Utente non trovato', message: `Non trovo nessun utente simile a "${action.targetName}".` };
+      }
+      const res = await sendWhatsappQrToMember({
+        guild,
+        member: target,
+        db,
+        styleName: settings.style,
+      });
+      if (!res.ok) {
+        return { ok: false, title: 'Invio QR fallito', message: `Non riesco a inviare il QR a ${target.displayName}: ${res.error}` };
+      }
+      return {
+        ok: true,
+        title: 'QR WhatsApp inviato',
+        message: `Fatto! Ho mandato il QR code WhatsApp in privato a ${target.displayName}.`,
+      };
+    }
+
+    const res = await inviteMissingMembersToWhatsapp({ guild, db });
+    if (!res.ok) {
+      return {
+        ok: false,
+        title: 'QR WhatsApp non configurato',
+        message: 'Non hai ancora configurato il QR code WhatsApp. Usa prima il comando /whatsapp configura in chat!',
+      };
+    }
+    if (res.missingTotal === 0) {
+      return {
+        ok: true,
+        title: 'WhatsApp — Tutti già invitati',
+        message: `Hanno già ricevuto tutti il QR code WhatsApp! Sono già stati invitati in ${res.alreadySent}, non manca nessuno.`,
+      };
+    }
+    const listPreview = res.sentNames.length > 0
+      ? `\n\n**Inviato ora a:** ${res.sentNames.slice(0, 20).join(', ')}`
+      : '';
+    return {
+      ok: true,
+      title: 'Inviti WhatsApp inviati',
+      message: `Fatto! Ho inviato il QR code WhatsApp in privato a ${res.sent} ${res.sent === 1 ? 'persona nuova' : 'persone nuove'}.${res.failed > 0 ? ` Non consegnati a ${res.failed} per DM chiusi.` : ''} ${res.alreadySent} lo avevano già ricevuto e li ho saltati.`,
+      embedDescription: `• **Inviati ora:** ${res.sent}\n• **Già inviati (saltati):** ${res.alreadySent}\n• **Falliti / DM chiusi:** ${res.failed}${listPreview}`,
     };
   }
 

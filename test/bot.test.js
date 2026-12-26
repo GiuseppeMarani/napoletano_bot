@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { calculateJailTime, calculateRaid, formatDuration } from '../src/services/raidCalculator.js';
 import { getBusinessSitDownStatus, getNextDistrictSitDown, getNextWipe } from '../src/services/scheduleService.js';
@@ -30,6 +33,7 @@ import { analyzeEnemyIntel, recordEnemySighting } from '../src/services/enemyInt
 import { renderTacticalMapPng } from '../src/services/tacticalMapService.js';
 import { parseVisionJson } from '../src/services/visionScannerService.js';
 import { extractGameInviteId, formatInviteIdForSpeech } from '../src/services/gameIdService.js';
+import { inviteMissingMembersToWhatsapp } from '../src/services/whatsappService.js';
 import { createDatabase } from '../src/db/database.js';
 import { commands } from '../src/commands/index.js';
 
@@ -1457,7 +1461,113 @@ test('broadcast and channel-targeted voice announcements', async () => {
   assert.match(emptyOthers.message, /altri canali vocali/i);
 });
 
-test('commands: all 15 slash commands are valid and satisfy Discord limits', () => {
+test('whatsappService: persists QR config, sends ONLY to missing members, skips already-invited, handles new joiners & voice parsing', async () => {
+  const tmpFile = path.join(os.tmpdir(), `napl-test-wa-qr-${Date.now()}.png`);
+  fs.writeFileSync(tmpFile, Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
+
+  const db = createDatabase(':memory:');
+  try {
+    // Missing config returns not_configured
+    const uncfg = await inviteMissingMembersToWhatsapp({ guild: { id: 'g1' }, db });
+    assert.equal(uncfg.ok, false);
+    assert.equal(uncfg.reason, 'not_configured');
+
+    db.upsertWhatsappConfig({
+      guildId: 'g1',
+      qrPath: tmpFile,
+      qrFilename: 'whatsapp-qr.png',
+      inviteLink: 'https://chat.whatsapp.com/test123',
+      customMessage: 'Entra nel gruppo!',
+    });
+
+    const mkMember = (id, name, bot = false) => ({ id, displayName: name, user: { bot, username: name } });
+    const membersMap = new Map([
+      ['u1', mkMember('u1', 'Juky')],
+      ['u2', mkMember('u2', 'Davide')],
+      ['u3', mkMember('u3', 'Marco')],
+      ['b1', mkMember('b1', 'Napoletano', true)],
+    ]);
+    const mockGuild = {
+      id: 'g1',
+      name: 'NAPL',
+      members: {
+        cache: membersMap,
+        fetch: async () => membersMap,
+      },
+    };
+
+    // Round 1: u1 & u2 succeed, u3 fails (closed DM), bot ignored
+    const round1Targets = [];
+    const r1 = await inviteMissingMembersToWhatsapp({
+      guild: mockGuild,
+      db,
+      spacingMs: 0,
+      sendFn: async (m) => {
+        round1Targets.push(m.id);
+        return m.id === 'u3' ? { ok: false, error: 'DM chiusi' } : { ok: true };
+      },
+    });
+    assert.equal(r1.sent, 2);
+    assert.equal(r1.failed, 1);
+    assert.equal(r1.alreadySent, 0);
+    assert.deepEqual(round1Targets.sort(), ['u1', 'u2', 'u3']);
+    assert.deepEqual([...db.getWhatsappInvitedUserIds('g1')].sort(), ['u1', 'u2']);
+
+    // Round 2: new member u4 joins, u3 opens DMs -> ONLY u3 & u4 receive QR!
+    membersMap.set('u4', mkMember('u4', 'Ciro'));
+    const round2Targets = [];
+    const r2 = await inviteMissingMembersToWhatsapp({
+      guild: mockGuild,
+      db,
+      spacingMs: 0,
+      sendFn: async (m) => {
+        round2Targets.push(m.id);
+        return { ok: true };
+      },
+    });
+    assert.equal(r2.sent, 2);
+    assert.equal(r2.failed, 0);
+    assert.equal(r2.missingTotal, 2);
+    assert.equal(r2.alreadySent, 2);
+    assert.deepEqual(round2Targets.sort(), ['u3', 'u4']);
+
+    // Round 3: everyone already has it -> 0 DMs sent!
+    const round3Targets = [];
+    const r3 = await inviteMissingMembersToWhatsapp({
+      guild: mockGuild,
+      db,
+      spacingMs: 0,
+      sendFn: async (m) => {
+        round3Targets.push(m.id);
+        return { ok: true };
+      },
+    });
+    assert.equal(r3.sent, 0);
+    assert.equal(r3.missingTotal, 0);
+    assert.equal(r3.alreadySent, 4);
+    assert.equal(round3Targets.length, 0);
+
+    // Clear one user vs all
+    assert.equal(db.clearWhatsappInvites('g1', 'u1'), 1);
+    assert.equal(db.getWhatsappInvitedUserIds('g1').has('u1'), false);
+    assert.equal(db.getWhatsappInvitedUserIds('g1').size, 3);
+    assert.equal(db.clearWhatsappInvites('g1'), 3);
+    assert.equal(db.getWhatsappInvitedUserIds('g1').size, 0);
+  } finally {
+    db.close();
+    try { fs.unlinkSync(tmpFile); } catch { /* ignore */ }
+  }
+
+  // Voice parsing & router guards
+  assert.deepEqual(parseVoiceAction('invita tutti su whatsapp'), { type: 'whatsapp_invite', targetName: null });
+  assert.deepEqual(parseVoiceAction('invita chi manca su whats app'), { type: 'whatsapp_invite', targetName: null });
+  assert.deepEqual(parseVoiceAction('manda il qr code whatsapp'), { type: 'whatsapp_invite', targetName: null });
+  assert.deepEqual(parseVoiceAction('invita Marco su whatsapp'), { type: 'whatsapp_invite', targetName: 'Marco' });
+  assert.deepEqual(validateRoutedAction({ type: 'whatsapp_invite', targetName: 'tutti' }), { type: 'whatsapp_invite', targetName: null });
+  assert.equal(hasPotentialActionSignal('invita tutti su whatsapp'), true);
+});
+
+test('commands: all 16 slash commands are valid and satisfy Discord limits', () => {
   const seen = new Set();
   const nameRegex = /^[\w-]{1,32}$/;
 
@@ -1485,5 +1595,5 @@ test('commands: all 15 slash commands are valid and satisfy Discord limits', () 
     checkOptions(json.options);
   }
 
-  assert.equal(commands.length, 15);
+  assert.equal(commands.length, 16);
 });
