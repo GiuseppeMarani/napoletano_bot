@@ -7,7 +7,14 @@ import { calculateRaid } from './raidCalculator.js';
 import { evaluateRaidRoi } from './raidRoiService.js';
 import { formatRomeDateTime, getBusinessSitDownStatus, getNextDistrictSitDown, getNextWipe } from './scheduleService.js';
 import { fetchPlayerCount } from './steamService.js';
-import { answerGeneralWithLlm, extractTrailingQuestion, normalizeText, researchRobRunTopic } from './researchService.js';
+import {
+  answerGeneralWithLlm,
+  CANNOT_ANSWER_REPLY,
+  extractTrailingQuestion,
+  normalizeText,
+  researchRobRunTopic,
+  UNTRUSTED_SOURCES_REPLY,
+} from './researchService.js';
 import { cleanSpeechText } from './ttsService.js';
 
 const CACHE_TTL_MS = 10 * 60 * 1000;
@@ -652,7 +659,42 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
     }
   }
 
-  // 3. Cross-referenced search across 2-3+ reliable sites (uses slang-normalized query for better hits!)
+  // 3. Non-ROB-RUN questions go straight to the general AI assistant (fast, natural, zero false source refusals!)
+  const isGameQuery = isRobRunGameQuery(rawQuery, recentContext);
+  if (!isGameQuery) {
+    const llmReply = await answerGeneralWithLlm(rawQuery, {
+      config,
+      styleName,
+      recentContext,
+      replyInNeapolitan: useNeapolitan,
+    });
+    const finalText = llmReply || CANNOT_ANSWER_REPLY;
+    const trailingQuestion = llmReply ? extractTrailingQuestion(llmReply) : null;
+    const isShortFallback = finalText === CANNOT_ANSWER_REPLY || finalText === UNTRUSTED_SOURCES_REPLY;
+    const result = {
+      sourceType: 'local',
+      title: isShortFallback ? 'Napoletano' : `Napoletano — "${rawQuery.slice(0, 60)}"`,
+      answerText: finalText,
+      speechText: cleanSpeechText(finalText),
+      confidence: llmReply ? (isShortFallback ? 'bassa' : 'media') : 'bassa',
+      confidenceLabel: llmReply
+        ? (isShortFallback ? '🔴 Risposta non disponibile' : '🟡 Risposta AI generale')
+        : '🔴 Risposta non disponibile',
+      sources: [],
+      followUp: trailingQuestion && !isShortFallback
+        ? { mode: 'open', prompt: trailingQuestion, topicQuery: rawQuery }
+        : null,
+      usedLlm: Boolean(llmReply),
+      replyInNeapolitan: useNeapolitan,
+    };
+    if (llmReply && !isShortFallback && !isShortFollowUp) {
+      setCached(cacheKey, result);
+    }
+    recordChannelTurn(sessionKey, rawQuery, result.speechText);
+    return result;
+  }
+
+  // 4. ROB RUN cross-referenced search across trusted Kefir sites
   const web = await researchRobRunTopic(q || rawQuery, {
     config,
     styleName,
@@ -660,53 +702,22 @@ export async function answerQuestion(rawQuery, { db = null, config = {}, guildId
     replyInNeapolitan: useNeapolitan,
   });
 
-  // 4. Anti-hallucination gate: NEVER let an ungrounded LLM invent facts about ROB RUN (Kefir)!
+  // 5. Anti-hallucination gate: short exact fallback when no verified ROB RUN sources exist
   if (web.sources.length === 0) {
-    if (isRobRunGameQuery(rawQuery, recentContext)) {
-      const honestReply = useNeapolitan
-        ? "Uagliò, nun agg trovato dati verificati ncopp'a ROB RUN 'e Kefir pe' chesta domanda e nun voglio inventà fesserie. Dimm' 'o nomme preciso dell'oggetto o d''a zona."
-        : "Non ho trovato dati verificati su ROB RUN di Kefir per questa domanda, quindi preferisco non inventare. Dimmi il nome esatto dell'oggetto o della meccanica.";
-      const result = {
-        sourceType: 'web_crossref',
-        title: `Dati non trovati — "${rawQuery.slice(0, 60)}"`,
-        answerText: honestReply,
-        speechText: cleanSpeechText(honestReply),
-        confidence: 'bassa',
-        confidenceLabel: '🔴 Nessuna fonte ROB RUN (Kefir) verificata — risposta non inventata',
-        sources: [],
-        followUp: null,
-        usedLlm: false,
-        replyInNeapolitan: useNeapolitan,
-      };
-      recordChannelTurn(sessionKey, rawQuery, result.speechText);
-      return result;
-    }
-
-    const llmReply = await answerGeneralWithLlm(rawQuery, {
-      config,
-      styleName,
-      recentContext,
+    const result = {
+      sourceType: 'web_crossref',
+      title: 'Napoletano',
+      answerText: CANNOT_ANSWER_REPLY,
+      speechText: cleanSpeechText(CANNOT_ANSWER_REPLY),
+      confidence: 'bassa',
+      confidenceLabel: '🔴 Nessuna fonte ROB RUN verificata',
+      sources: [],
+      followUp: null,
+      usedLlm: false,
       replyInNeapolitan: useNeapolitan,
-    });
-    if (llmReply) {
-      const trailingQuestion = extractTrailingQuestion(llmReply);
-      const result = {
-        sourceType: 'local',
-        title: `Napoletano — "${rawQuery.slice(0, 60)}"`,
-        answerText: llmReply,
-        speechText: cleanSpeechText(llmReply),
-        confidence: 'media',
-        confidenceLabel: '🟡 Risposta AI generale (nessuna fonte ROB RUN diretta)',
-        sources: [],
-        followUp: trailingQuestion
-          ? { mode: 'open', prompt: trailingQuestion, topicQuery: rawQuery }
-          : null,
-        usedLlm: true,
-        replyInNeapolitan: useNeapolitan,
-      };
-      recordChannelTurn(sessionKey, rawQuery, result.speechText);
-      return result;
-    }
+    };
+    recordChannelTurn(sessionKey, rawQuery, result.speechText);
+    return result;
   }
 
   const normalizedFollowUp = web.followUp

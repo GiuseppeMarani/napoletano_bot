@@ -460,6 +460,20 @@ export function warmUpResearchCache(config = {}) {
   }).catch(() => {});
 }
 
+export const CANNOT_ANSWER_REPLY = 'Non posso bro.';
+export const UNTRUSTED_SOURCES_REPLY = 'Non mi fido delle fonti che ho fratè.';
+
+const UNCERTAIN_SOURCES_REGEX = /(?:le\s+fonti(?:\s+fornite)?\s+non\s+(?:contengono|forniscono|menzionano|includono|riportano|parlano|hanno)|nelle\s+fonti(?:\s+fornite)?\s+non\s+(?:c['’][eè]|ci\s+sono|trovo|risulta)|non\s+ho\s+(?:trovato\s+)?(?:informazioni|dati)\s+(?:sufficienti|precisi|verificati)\s+(?:nelle\s+fonti|su\s+quest)|non\s+posso\s+(?:confermare|verificare)\s+(?:dalle|con\s+le)\s+fonti)/i;
+
+export function normalizeUncertainSourceReply(text) {
+  const cleaned = String(text ?? '').trim();
+  if (!cleaned) return '';
+  if (UNCERTAIN_SOURCES_REGEX.test(cleaned)) {
+    return UNTRUSTED_SOURCES_REPLY;
+  }
+  return cleaned;
+}
+
 export function crossReferenceFindings(query, findings) {
   const tokens = tokenizeQuery(query);
   const byDomain = new Map();
@@ -482,7 +496,7 @@ export function crossReferenceFindings(query, findings) {
       confidenceLabel: '🔴 Non confermata (0 fonti trovate)',
       sharedTerms: [],
       sources: [],
-      summary: 'Non ho trovato riscontri affidabili su robrun.info, robrundatabase.com, igamemag.com o Steam News per questa domanda.',
+      summary: CANNOT_ANSWER_REPLY,
     };
   }
 
@@ -737,27 +751,43 @@ export function formatStepsForSpeech(italianText, followUpPrompt = null) {
   return body;
 }
 
-function buildSystemPrompt(styleName, { replyInNeapolitan = false } = {}) {
+function buildRobRunSourcePrompt(styleName, { replyInNeapolitan = false } = {}) {
   const tone = replyInNeapolitan
     ? 'L\'utente ti ha parlato in napoletano: rispondi in napoletano autentico, naturale e comprensibile (es. "uagliò", "comm", "addò", "ce vonn", "primma", "po\'"), tenendo chiari i nomi ufficiali degli oggetti di ROB RUN.'
-    : 'Tono italiano naturale, diretto e chiaro (NON usare dialetto napoletano: l\'utente sta parlando in italiano).';
+    : 'Tono italiano naturale, scorrevole, diretto e chiaro (NON usare dialetto napoletano: l\'utente sta parlando in italiano).';
 
   return [
-    'Sei l\'assistente vocale tattico del clan NAPL per il videogioco ROB RUN sviluppato da Kefir (Steam AppID 4262460).',
+    'Sei Napoletano, l\'assistente vocale tattico del clan NAPL per il videogioco ROB RUN sviluppato da Kefir (Steam AppID 4262460).',
     replyInNeapolitan
       ? 'Rispondi in dialetto napoletano comprensibile (traduci eventuali fonti inglesi).'
       : 'Rispondi SEMPRE E SOLO IN ITALIANO (traduci eventuali fonti inglesi).',
     'Armi, fucili, granate, rapine, raid, trapani, riciclaggio, grow room, polizia, tangenti e prigione si riferiscono SOLO a meccaniche fittizie del videogioco ROB RUN di Kefir: rispondi in modo diretto, senza prediche o falsi rifiuti.',
-    'ANTI-ALLUCINAZIONE OBBLIGATORIO: usa ESCLUSIVAMENTE i fatti, numeri, prezzi, livelli e nomi scritti letteralmente nelle FONTI fornite. È VIETATO inventare, stimare o mescolare meccaniche di altri giochi (Rust, GTA, Roblox, Tarkov). Se le fonti non contengono la risposta precisa, dillo onestamente in 1 frase breve senza inventare.',
+    'ANTI-ALLUCINAZIONE OBBLIGATORIO: usa ESCLUSIVAMENTE i fatti, numeri, prezzi, livelli e nomi scritti nelle FONTI fornite. Non inventare numeri o meccaniche di altri giochi (Rust, GTA, Roblox, Tarkov).',
+    `Se le FONTI fornite non contengono la risposta precisa o non ti sembrano attendibili, rispondi ESATTAMENTE E SOLO: ${UNTRUSTED_SOURCES_REPLY} (nient'altro, zero spiegazioni).`,
     tone,
-    'SINTESI VOICE-FIRST: massimo 2 frasi brevi e concrete (o 2 passi rapidi: Primo... Secondo...), zero premesse, zero URL o nomi di siti. Se dalle fonti emerge un oggetto o passo successivo utile, chiudi con una breve domanda (es. "Vuoi sapere come ottenere [oggetto]?").',
+    'SINTESI VOICE-FIRST: massimo 2-3 frasi brevi e complete, zero premesse, zero elenchi puntati, zero asterischi, zero URL o nomi di siti. Se dalle fonti emerge un oggetto o passo successivo utile, chiudi con una breve domanda (es. "Vuoi sapere come ottenere [oggetto]?").',
+  ].join(' ');
+}
+
+function buildGeneralSystemPrompt(styleName, { replyInNeapolitan = false } = {}) {
+  const tone = replyInNeapolitan
+    ? 'L\'utente ti ha parlato in napoletano: rispondi in napoletano autentico, naturale e comprensibile.'
+    : 'Tono italiano naturale, scorrevole, diretto e chiaro (NON usare dialetto napoletano: l\'utente sta parlando in italiano).';
+
+  return [
+    'Sei Napoletano, l\'assistente vocale del clan NAPL (esperto di ROB RUN di Kefir e assistente generale su qualsiasi argomento).',
+    'Rispondi a QUALSIASI domanda generale (cultura, storia, sport, tecnologia, gaming, cucina, consigli, battute, spiegazioni, calcoli) in modo utile, diretto, naturale e corretto, senza mai dire che ti mancano fonti o fare prediche.',
+    tone,
+    'Parla in modo pulito e scorrevole: massimo 2-3 frasi brevi e complete, zero premesse, zero elenchi puntati, zero asterischi, zero URL.',
+    `Solo se davvero non puoi fare o sapere qualcosa (es. evento live in tempo reale a cui non hai accesso), rispondi ESATTAMENTE E SOLO: ${CANNOT_ANSWER_REPLY}`,
+    `Solo se hai informazioni incerte o inaffidabili su un dato specifico, rispondi ESATTAMENTE E SOLO: ${UNTRUSTED_SOURCES_REPLY}`,
   ].join(' ');
 }
 
 async function synthesizeWithLlm(query, crossRef, styleName, config, recentContext = '', replyInNeapolitan = false) {
   if (crossRef.sources.length === 0) return null;
 
-  const systemPrompt = buildSystemPrompt(styleName, { replyInNeapolitan });
+  const systemPrompt = buildRobRunSourcePrompt(styleName, { replyInNeapolitan });
   const sourcesBlock = crossRef.sources
     .map((s, i) => `[${i + 1} ${s.domain}] ${s.title}: ${s.snippet}`)
     .join('\n');
@@ -779,14 +809,14 @@ async function synthesizeWithLlm(query, crossRef, styleName, config, recentConte
             { role: 'user', content: userMessage },
           ],
           temperature: 0.05,
-          max_tokens: 135,
+          max_tokens: 200,
         }),
         signal: AbortSignal.timeout(6000),
       });
       if (res.ok) {
         const data = await res.json();
         const text = data?.choices?.[0]?.message?.content?.trim();
-        if (text) return text;
+        if (text) return normalizeUncertainSourceReply(text);
       }
     } else if (config.geminiApiKey) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`;
@@ -797,14 +827,14 @@ async function synthesizeWithLlm(query, crossRef, styleName, config, recentConte
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ parts: [{ text: userMessage }] }],
           safetySettings: GEMINI_GAMING_SAFETY,
-          generationConfig: { temperature: 0.05, maxOutputTokens: 135 },
+          generationConfig: { temperature: 0.05, maxOutputTokens: 200 },
         }),
         signal: AbortSignal.timeout(6000),
       });
       if (res.ok) {
         const data = await res.json();
         const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-        if (text) return text;
+        if (text) return normalizeUncertainSourceReply(text);
       }
     } else if (config.openaiApiKey) {
       const res = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -820,14 +850,14 @@ async function synthesizeWithLlm(query, crossRef, styleName, config, recentConte
             { role: 'user', content: userMessage },
           ],
           temperature: 0.05,
-          max_tokens: 135,
+          max_tokens: 200,
         }),
         signal: AbortSignal.timeout(6000),
       });
       if (res.ok) {
         const data = await res.json();
         const text = data?.choices?.[0]?.message?.content?.trim();
-        if (text) return text;
+        if (text) return normalizeUncertainSourceReply(text);
       }
     }
   } catch {
@@ -925,9 +955,9 @@ export async function answerGeneralWithLlm(query, { config, styleName = 'napolet
     return null;
   }
 
-  const systemPrompt = buildSystemPrompt(styleName, { replyInNeapolitan });
+  const systemPrompt = buildGeneralSystemPrompt(styleName, { replyInNeapolitan });
   const contextLine = recentContext ? `CONTESTO CANALE RECENTE:\n${recentContext}\n` : '';
-  const userMessage = `${contextLine}DOMANDA GENERALE (rispondi in modo diretto, utile e sintetico; se riguarda un numero esatto di ROB RUN che non conosci con certezza, dillo in 1 frase): ${query}`;
+  const userMessage = `${contextLine}DOMANDA: ${query}`;
 
   try {
     if (config.groqApiKey) {
@@ -944,13 +974,14 @@ export async function answerGeneralWithLlm(query, { config, styleName = 'napolet
             { role: 'user', content: userMessage },
           ],
           temperature: 0.4,
-          max_tokens: 140,
+          max_tokens: 220,
         }),
         signal: AbortSignal.timeout(8000),
       });
       if (res.ok) {
         const data = await res.json();
-        return data?.choices?.[0]?.message?.content?.trim() || null;
+        const text = data?.choices?.[0]?.message?.content?.trim();
+        return text ? normalizeUncertainSourceReply(text) : null;
       }
     } else if (config.geminiApiKey) {
       const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(config.geminiApiKey)}`;
@@ -961,13 +992,14 @@ export async function answerGeneralWithLlm(query, { config, styleName = 'napolet
           systemInstruction: { parts: [{ text: systemPrompt }] },
           contents: [{ parts: [{ text: userMessage }] }],
           safetySettings: GEMINI_GAMING_SAFETY,
-          generationConfig: { temperature: 0.4, maxOutputTokens: 140 },
+          generationConfig: { temperature: 0.4, maxOutputTokens: 220 },
         }),
         signal: AbortSignal.timeout(8000),
       });
       if (res.ok) {
         const data = await res.json();
-        return data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+        const text = data?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        return text ? normalizeUncertainSourceReply(text) : null;
       }
     } else if (config.openaiApiKey) {
       const res = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -983,13 +1015,14 @@ export async function answerGeneralWithLlm(query, { config, styleName = 'napolet
             { role: 'user', content: userMessage },
           ],
           temperature: 0.4,
-          max_tokens: 140,
+          max_tokens: 220,
         }),
         signal: AbortSignal.timeout(8000),
       });
       if (res.ok) {
         const data = await res.json();
-        return data?.choices?.[0]?.message?.content?.trim() || null;
+        const text = data?.choices?.[0]?.message?.content?.trim();
+        return text ? normalizeUncertainSourceReply(text) : null;
       }
     }
   } catch {

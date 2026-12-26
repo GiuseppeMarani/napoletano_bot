@@ -17,7 +17,7 @@ import { findBestMember, findBestVoiceChannel, findRelativeVoiceChannel, scoreFu
 import { executeVoiceAction, formatAnnouncementSpeech, getVoiceActionRetryHint, isClanLeader, normalizeVoiceCommand, parseVoiceAction, looksLikeVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
 import { parseWorkerTokens } from '../src/config.js';
 import { ChannelType } from 'discord.js';
-import { crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, extractTrailingQuestion, formatStepsForSpeech, isAllowedLanguageUrl, stripHtml, verifyKefirRobRunSource } from '../src/services/researchService.js';
+import { CANNOT_ANSWER_REPLY, crossReferenceFindings, detectItemFollowUp, extractSitemapUrls, extractTrailingQuestion, formatStepsForSpeech, isAllowedLanguageUrl, normalizeUncertainSourceReply, stripHtml, UNTRUSTED_SOURCES_REPLY, verifyKefirRobRunSource } from '../src/services/researchService.js';
 import { buildFollowUpContextTokens, buildQueryFromFollowUpPrompt, evaluateFollowUpReply } from '../src/services/followUpMatcher.js';
 import { detectNeapolitan, normalizeNeapolitanToItalian } from '../src/services/neapolitanService.js';
 import { isRobRunGameQuery, matchLocalKnowledge, normalizeItalianGamingSlang } from '../src/services/knowledgeEngine.js';
@@ -267,6 +267,17 @@ test('researchService: sitemap parsing, HTML stripping, and 2-3 site cross-refer
 
   const low = crossReferenceFindings('xyz123', []);
   assert.equal(low.confidence, 'bassa');
+  assert.equal(low.summary, CANNOT_ANSWER_REPLY);
+  assert.equal(CANNOT_ANSWER_REPLY, 'Non posso bro.');
+  assert.equal(
+    normalizeUncertainSourceReply('Le fonti fornite non contengono informazioni su questa domanda.'),
+    UNTRUSTED_SOURCES_REPLY,
+  );
+  assert.equal(UNTRUSTED_SOURCES_REPLY, 'Non mi fido delle fonti che ho fratè.');
+  assert.equal(
+    normalizeUncertainSourceReply('Il Decoder si trova nei negozi e nei raid.'),
+    'Il Decoder si trova nei negozi e nei raid.',
+  );
 });
 
 test('knowledgeEngine: answers known local topics immediately', () => {
