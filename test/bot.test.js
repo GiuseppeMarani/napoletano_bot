@@ -496,8 +496,14 @@ test('voiceAutoManager: joins with >=1 human up to 4 channels, skips AFK/bots/St
           ['u2', { id: 'u2', channelId: 'v1', member: { user: { bot: false } } }],
           ['worker1', { id: 'worker1', channelId: 'v1', member: { user: { bot: true } } }],
           ['worker2', { id: 'worker2', channelId: 'v1', member: null }],
+          ['musicBot', { id: 'musicBot', channelId: 'v1', member: null }],
           ['otherCh', { id: 'otherCh', channelId: 'v2', member: { user: { bot: false } } }],
         ]),
+      },
+      client: {
+        users: {
+          cache: new Map([['musicBot', { bot: true }]]),
+        },
       },
     },
   };

@@ -47,21 +47,6 @@ function wireClientEvents(client) {
     console.warn('[discord] ⚠️ Errore client:', err.message);
   });
 
-  client.once(Events.ClientReady, async (readyClient) => {
-    console.log(`✅ Bot NAPL online come ${readyClient.user.tag} su ${readyClient.guilds.cache.size} server.`);
-    const workers = await initVoicePool(readyClient, config.voiceWorkerTokens);
-    console.log(`🎙️ Voice pool pronto: ${workers.length} bot worker disponibili per canali vocali simultanei.`);
-    warmUpLocalStt(config);
-    warmUpResearchCache(config);
-    warmUpTts(config.ttsVoice);
-    stopAntiNuke = initAntiNuke(readyClient, db);
-    autoVoiceManager = initAutoVoiceManager(readyClient, db, config);
-    autoVoiceManager.sweepOccupiedChannels();
-    stopScheduler = startScheduler(readyClient, db, config, {
-      speakToUserFn: speakToUserInGuild,
-    });
-  });
-
   client.on(Events.InteractionCreate, async (interaction) => {
     try {
       if (interaction.isChatInputCommand()) {
@@ -178,6 +163,74 @@ process.on('unhandledRejection', (reason) => {
   console.error('[process] ⚠️ Unhandled rejection:', reason);
 });
 
+function isDisallowedIntentError(err) {
+  return (
+    err?.code === 'DisallowedIntents' ||
+    /disallowed intent|privileged intent|\b4014\b/i.test(String(err?.message || ''))
+  );
+}
+
+async function onClientReady(readyClient) {
+  console.log(`✅ Bot NAPL online come ${readyClient.user.tag} su ${readyClient.guilds.cache.size} server.`);
+  const workers = await initVoicePool(readyClient, config.voiceWorkerTokens);
+  console.log(`🎙️ Voice pool pronto: ${workers.length} bot worker disponibili per canali vocali simultanei.`);
+  warmUpLocalStt(config);
+  warmUpResearchCache(config);
+  warmUpTts(config.ttsVoice);
+  stopAntiNuke = initAntiNuke(readyClient, db);
+  autoVoiceManager = initAutoVoiceManager(readyClient, db, config);
+  autoVoiceManager.sweepOccupiedChannels();
+  stopScheduler = startScheduler(readyClient, db, config, {
+    speakToUserFn: speakToUserInGuild,
+  });
+}
+
+function loginAndAwaitReady(client, token, timeoutMs = 15_000) {
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const cleanup = () => {
+      clearTimeout(timer);
+      client.off(Events.ClientReady, onReady);
+      client.off(Events.ShardError, onShardError);
+      client.off(Events.ShardDisconnect, onShardDisconnect);
+    };
+    const settleResolve = (val) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+    const settleReject = (err) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const onReady = (readyClient) => settleResolve(readyClient);
+    const onShardError = (err) => {
+      if (isDisallowedIntentError(err)) {
+        settleReject(err);
+      }
+    };
+    const onShardDisconnect = (event) => {
+      if (event?.code === 4014) {
+        settleReject(new Error('Used disallowed intents (4014)'));
+      }
+    };
+    const timer = setTimeout(() => {
+      settleReject(new Error('Timeout attesa ClientReady dal gateway Discord.'));
+    }, timeoutMs);
+    timer.unref?.();
+
+    client.once(Events.ClientReady, onReady);
+    client.on(Events.ShardError, onShardError);
+    client.on(Events.ShardDisconnect, onShardDisconnect);
+
+    client.login(token).catch(settleReject);
+  });
+}
+
 async function start() {
   const attempts = [
     { withMessageContent: true, withGuildMembers: true, warn: null },
@@ -200,24 +253,26 @@ async function start() {
 
   let lastErr = null;
   for (const attempt of attempts) {
+    const client = createBotClient({
+      withMessageContent: attempt.withMessageContent,
+      withGuildMembers: attempt.withGuildMembers,
+    });
+    activeClient = client;
     try {
       if (attempt.warn) console.warn(attempt.warn);
-      activeClient = createBotClient({
-        withMessageContent: attempt.withMessageContent,
-        withGuildMembers: attempt.withGuildMembers,
-      });
-      wireClientEvents(activeClient);
-      await activeClient.login(config.discordToken);
+      const readyClient = await loginAndAwaitReady(client, config.discordToken);
+      wireClientEvents(readyClient);
+      await onClientReady(readyClient);
       return;
     } catch (err) {
       lastErr = err;
-      if (!/disallowed intent/i.test(String(err?.message || ''))) {
-        throw err;
-      }
       try {
-        await activeClient?.destroy();
+        await client.destroy();
       } catch {
         // ignore
+      }
+      if (!isDisallowedIntentError(err)) {
+        throw err;
       }
     }
   }

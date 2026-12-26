@@ -1,5 +1,5 @@
 import { ChannelType, Events } from 'discord.js';
-import { getWorkersForGuild } from './voicePool.js';
+import { getAllWorkers, getWorkersForGuild } from './voicePool.js';
 import {
   getGuildVoiceStatuses,
   joinGuildVoice,
@@ -28,9 +28,11 @@ export function countHumanMembers(channel, { extraBotIds = null } = {}) {
 
   const voiceStates = channel.guild?.voiceStates?.cache;
   if (voiceStates) {
+    const usersCache = channel.guild?.client?.users?.cache;
     for (const vs of voiceStates.values()) {
       if (vs.channelId !== channel.id) continue;
       if (vs.member?.user?.bot === true) continue;
+      if (usersCache?.get(vs.id)?.bot === true) continue;
       if (extraBotIds?.has(vs.id)) continue;
       humans.add(vs.id);
     }
@@ -83,9 +85,9 @@ export function initAutoVoiceManager(primaryClient, db, config) {
     }
   }
 
-  function getWorkerBotIds(guildId) {
+  function getWorkerBotIds() {
     const ids = new Set();
-    for (const w of getWorkersForGuild(guildId)) {
+    for (const w of getAllWorkers()) {
       if (w.client?.user?.id) ids.add(w.client.user.id);
     }
     return ids;
@@ -223,20 +225,8 @@ export function initAutoVoiceManager(primaryClient, db, config) {
 
   function onVoiceStateUpdate(oldState, newState) {
     const member = newState.member ?? oldState.member;
-    const guildId = newState.guild?.id ?? oldState.guild?.id;
+    if (member?.user?.bot) return;
     if (oldState.channelId === newState.channelId) return;
-
-    if (member?.user?.bot) {
-      if (!guildId) return;
-      const extraBotIds = getWorkerBotIds(guildId);
-      if (extraBotIds.has(member.id) && oldState.channel && newState.channelId !== oldState.channelId) {
-        pruneDeadSessions(oldState.guild);
-        if (countHumanMembers(oldState.channel, { extraBotIds }) >= 1) {
-          scheduleAutoJoin(oldState.channel, { silentJoin: true, delayMs: REJOIN_DELAY_MS });
-        }
-      }
-      return;
-    }
 
     if (newState.channel) {
       scheduleAutoJoin(newState.channel);

@@ -972,6 +972,7 @@ export async function joinGuildVoice({
     destroyed: false,
     intentionalLeave: false,
     reconnecting: false,
+    missingVoiceTicks: 0,
     warnedNoStt: false,
     joinedAt: Date.now(),
     lastActivity: null,
@@ -995,6 +996,10 @@ export async function joinGuildVoice({
         entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
         entersState(connection, VoiceConnectionStatus.Ready, 5_000),
       ]);
+      if (connection.state.status !== VoiceConnectionStatus.Ready) {
+        await entersState(connection, VoiceConnectionStatus.Ready, 8_000);
+      }
+      session.missingVoiceTicks = 0;
       console.log(`[voice:${voiceChannelName}] ✅ Riconnessione vocale riuscita!`);
       session.reconnecting = false;
       return;
@@ -1010,6 +1015,7 @@ export async function joinGuildVoice({
     try {
       connection.rejoin();
       await entersState(connection, VoiceConnectionStatus.Ready, 8_000);
+      session.missingVoiceTicks = 0;
       console.log(`[voice:${voiceChannelName}] ✅ Rejoin vocale riuscito!`);
       session.reconnecting = false;
     } catch {
@@ -1109,19 +1115,38 @@ export function pruneDeadSessions(guild) {
   let pruned = 0;
 
   for (const session of getGuildSessions(guild.id)) {
-    const connDestroyed = session.connection?.state?.status === VoiceConnectionStatus.Destroyed;
-    let staleVoiceState = false;
-
-    if (!connDestroyed && !session.reconnecting && now - session.joinedAt > 20_000 && session.workerUserId) {
-      const vs = guild.voiceStates?.cache?.get(session.workerUserId);
-      if (!vs || vs.channelId !== session.voiceChannelId) {
-        staleVoiceState = true;
-      }
+    const connStatus = session.connection?.state?.status;
+    if (session.destroyed || connStatus === VoiceConnectionStatus.Destroyed) {
+      console.log(`[voice:${session.voiceChannelName}] 🧹 Rimossa sessione distrutta`);
+      destroySession(session.voiceChannelId, { unexpected: !session.intentionalLeave, reason: 'connection_destroyed' });
+      pruned += 1;
+      continue;
     }
 
-    if (connDestroyed || staleVoiceState) {
-      console.log(`[voice:${session.voiceChannelName}] 🧹 Rimossa sessione stale/scollegata (worker non più nel canale)`);
-      destroySession(session.voiceChannelId, { unexpected: !session.intentionalLeave, reason: connDestroyed ? 'connection_destroyed' : 'stale_voice_state' });
+    if (session.reconnecting || now - session.joinedAt <= 30_000 || !session.workerUserId) {
+      session.missingVoiceTicks = 0;
+      continue;
+    }
+
+    const vsPrimary = guild.voiceStates?.cache?.get(session.workerUserId);
+    const vsWorker = session.guild?.voiceStates?.cache?.get(session.workerUserId);
+    const presentInChannel =
+      vsPrimary?.channelId === session.voiceChannelId ||
+      vsWorker?.channelId === session.voiceChannelId;
+
+    if (presentInChannel) {
+      session.missingVoiceTicks = 0;
+      continue;
+    }
+
+    session.missingVoiceTicks = (session.missingVoiceTicks || 0) + 1;
+    const shouldPrune =
+      connStatus !== VoiceConnectionStatus.Ready ||
+      session.missingVoiceTicks >= 2;
+
+    if (shouldPrune) {
+      console.log(`[voice:${session.voiceChannelName}] 🧹 Rimossa sessione stale/scollegata (worker assente per ${session.missingVoiceTicks} controlli, stato=${connStatus})`);
+      destroySession(session.voiceChannelId, { unexpected: !session.intentionalLeave, reason: 'stale_voice_state' });
       pruned += 1;
     }
   }
