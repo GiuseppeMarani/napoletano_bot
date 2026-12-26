@@ -3,6 +3,7 @@ import {
   createAudioPlayer,
   EndBehaviorType,
   entersState,
+  getVoiceConnection,
   joinVoiceChannel,
   VoiceConnectionStatus,
 } from '@discordjs/voice';
@@ -32,8 +33,24 @@ import { COLORS, createBaseEmbed, truncate } from '../utils/embeds.js';
 
 // Strictly keyed by voiceChannelId so every voice channel has an isolated session
 const sessions = new Map();
+const reservedWorkerKeys = new Set(); // `${guildId}:${workerId}` while join handshake is in flight
+const joiningChannelIds = new Set(); // voiceChannelId while join handshake is in flight
 const lastGreetingByGuild = new Map();
 let unexpectedDisconnectHandler = null;
+
+/**
+ * Picks the first worker that is neither bound to an active session nor
+ * reserved by an in-flight join handshake in this guild.
+ */
+export function pickFreeWorker(availableWorkers, guildSessions, reservedKeys, guildId) {
+  const busyWorkerIds = new Set((guildSessions ?? []).map((s) => s.workerId));
+  for (const w of availableWorkers ?? []) {
+    if (busyWorkerIds.has(w.id)) continue;
+    if (reservedKeys?.has(`${guildId}:${w.id}`)) continue;
+    return w;
+  }
+  return null;
+}
 
 export function setUnexpectedDisconnectHandler(fn) {
   unexpectedDisconnectHandler = typeof fn === 'function' ? fn : null;
@@ -890,22 +907,35 @@ export async function joinGuildVoice({
     };
   }
 
+  // Already connecting to this exact voice channel -> avoid duplicate concurrent join
+  if (joiningChannelIds.has(voiceChannelId)) {
+    return {
+      alreadyActive: true,
+      pending: true,
+      channelName: voiceChannelName,
+      workerTag: 'in connessione',
+      workerId: 'pending',
+      sttProvider: getActiveSttProvider(config),
+      wakeword: config.voiceWakeword,
+      ttsVoice: config.ttsVoice,
+    };
+  }
+
   const availableWorkers = getWorkersForGuild(guildId);
   if (availableWorkers.length === 0) {
     throw new Error('Nessun bot worker disponibile in questo server Discord.');
   }
 
   const guildSessions = getGuildSessions(guildId);
-  const busyWorkerIds = new Set(guildSessions.map((s) => s.workerId));
-  let worker = availableWorkers.find((w) => !busyWorkerIds.has(w.id)) ?? null;
+  let worker = pickFreeWorker(availableWorkers, guildSessions, reservedWorkerKeys, guildId);
 
   if (!worker) {
     if (moveIfBusy && guildSessions.length > 0) {
       const oldest = guildSessions.sort((a, b) => a.joinedAt - b.joinedAt)[0];
-      const freedWorkerId = oldest.workerId;
       destroySession(oldest.voiceChannelId);
-      worker = availableWorkers.find((w) => w.id === freedWorkerId) ?? availableWorkers[0];
-    } else {
+      worker = pickFreeWorker(availableWorkers, getGuildSessions(guildId), reservedWorkerKeys, guildId);
+    }
+    if (!worker) {
       const busyList = guildSessions.map((s) => `**${s.voiceChannelName}** (${s.workerTag})`).join(', ');
       throw new Error(
         `Tutti i bot vocali disponibili (${availableWorkers.length}) sono già impegnati in: ${busyList}.\n` +
@@ -916,161 +946,188 @@ export async function joinGuildVoice({
     }
   }
 
-  const workerGuild = worker.client.guilds.cache.get(guildId);
-  const connection = joinVoiceChannel({
-    channelId: voiceChannelId,
-    guildId,
-    adapterCreator: workerGuild.voiceAdapterCreator,
-    group: worker.id,
-    selfDeaf: false,
-    selfMute: false,
-  });
+  // Atomically reserve worker & channel BEFORE any await so concurrent joins never collide on worker-0!
+  const reserveKey = `${guildId}:${worker.id}`;
+  reservedWorkerKeys.add(reserveKey);
+  joiningChannelIds.add(voiceChannelId);
 
   try {
-    await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
-  } catch (err) {
-    connection.destroy();
-    throw new Error(`Impossibile collegarsi al canale vocale (${worker.client.user.tag}): ${err.message}`);
-  }
-
-  const player = createAudioPlayer();
-  connection.subscribe(player);
-
-  const session = {
-    voiceChannelId,
-    voiceChannelName,
-    guildId,
-    workerId: worker.id,
-    workerUserId: worker.client.user?.id ?? null,
-    workerTag: worker.client.user.tag,
-    guild: workerGuild,
-    textChannel,
-    connection,
-    player,
-    db,
-    config,
-    sessionKey: `voice:${voiceChannelId}`,
-    activeUsers: new Set(),
-    followUpUntil: new Map(),
-    pendingFollowUp: new Map(),
-    lastHandledAt: new Map(),
-    audioTriggerHits: new Map(),
-    stealthUntil: 0,
-    intercomReturn: null,
-    pendingQuiz: null,
-    recentTranscripts: [],
-    briefing: null,
-    arbiter: null,
-    panicHits: new Map(),
-    lastPanicAlertAt: 0,
-    pendingPanicSos: null,
-    lastHumanSpeechAt: 0,
-    ttsQueue: [],
-    speakingNow: false,
-    speechEpoch: 0,
-    currentResource: null,
-    destroyed: false,
-    intentionalLeave: false,
-    reconnecting: false,
-    missingVoiceTicks: 0,
-    warnedNoStt: false,
-    joinedAt: Date.now(),
-    lastActivity: null,
-  };
-
-  player.on('error', (err) => {
-    console.warn(`[voice:${voiceChannelName}] ⚠️ Errore AudioPlayer:`, err.message);
-  });
-
-  connection.on('error', (err) => {
-    console.warn(`[voice:${voiceChannelName}] ⚠️ Errore VoiceConnection:`, err.message);
-  });
-
-  connection.on(VoiceConnectionStatus.Disconnected, async () => {
-    if (session.destroyed || session.intentionalLeave || session.reconnecting) return;
-    session.reconnecting = true;
-    console.log(`[voice:${voiceChannelName}] 🔄 Disconnessione temporanea rilevata, provo a riconnettermi...`);
-    try {
-      await Promise.race([
-        entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
-        entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
-        entersState(connection, VoiceConnectionStatus.Ready, 5_000),
-      ]);
-      if (connection.state.status !== VoiceConnectionStatus.Ready) {
-        await entersState(connection, VoiceConnectionStatus.Ready, 8_000);
-      }
-      session.missingVoiceTicks = 0;
-      console.log(`[voice:${voiceChannelName}] ✅ Riconnessione vocale riuscita!`);
-      session.reconnecting = false;
-      return;
-    } catch {
-      // Stage 2: explicit rejoin attempt before giving up
-    }
-
-    if (session.destroyed || session.intentionalLeave || connection.state.status === VoiceConnectionStatus.Destroyed) {
-      session.reconnecting = false;
-      return;
-    }
-
-    try {
-      connection.rejoin();
-      await entersState(connection, VoiceConnectionStatus.Ready, 8_000);
-      session.missingVoiceTicks = 0;
-      console.log(`[voice:${voiceChannelName}] ✅ Rejoin vocale riuscito!`);
-      session.reconnecting = false;
-    } catch {
-      session.reconnecting = false;
-      if (!session.destroyed && !session.intentionalLeave) {
-        destroySession(voiceChannelId, { unexpected: true, reason: 'disconnect_timeout' });
+    // Clean up any orphan @discordjs/voice connection for this worker not owned by an active session
+    const orphanConn = getVoiceConnection(guildId, worker.id);
+    if (orphanConn) {
+      const owned = [...sessions.values()].some((s) => !s.destroyed && s.connection === orphanConn);
+      if (!owned) {
+        try {
+          orphanConn.destroy();
+        } catch {
+          // ignore
+        }
       }
     }
-  });
 
-  connection.on(VoiceConnectionStatus.Destroyed, () => {
-    if (!session.destroyed) {
-      destroySession(voiceChannelId, { unexpected: !session.intentionalLeave, reason: 'connection_destroyed' });
-    }
-  });
-
-  sessions.set(voiceChannelId, session);
-  attachReceiverListener(session);
-  warmUpLocalStt(config);
-
-  const settings = db.getGuildSettings(guildId);
-  const style = getStyle(settings.style);
-  if (!silentJoin && settings.join_greeting === 1) {
-    const channelObj = workerGuild.channels.cache.get(voiceChannelId);
-    const humanIds = channelObj?.members
-      ? [...channelObj.members.values()].filter((m) => !m?.user?.bot).map((m) => m.id)
-      : [];
-    const seenMap = db.getVoiceSeenUsers(guildId, humanIds);
-    const lastPhrase = lastGreetingByGuild.get(guildId) ?? null;
-    const greeting = pickJoinGreeting({
-      styleName: style.id,
-      humanIds,
-      seenMap,
-      lastPhrase,
+    const workerGuild = worker.client.guilds.cache.get(guildId);
+    const connection = joinVoiceChannel({
+      channelId: voiceChannelId,
+      guildId,
+      adapterCreator: workerGuild.voiceAdapterCreator,
+      group: worker.id,
+      selfDeaf: false,
+      selfMute: false,
     });
 
-    if (greeting) {
-      lastGreetingByGuild.set(guildId, greeting);
-      db.markVoiceUsersGreeted(guildId, humanIds);
-      console.log(`[voice:${voiceChannelName}] 💬 Saluto ingresso (${humanIds.length} presenti): "${greeting}"`);
-      enqueueSpeech(session, greeting);
-    } else {
-      console.log(`[voice:${voiceChannelName}] 🤫 Ingresso silenzioso (utenti già salutati negli ultimi 2 minuti).`);
+    try {
+      await entersState(connection, VoiceConnectionStatus.Ready, 15_000);
+    } catch (err) {
+      try {
+        connection.destroy();
+      } catch {
+        // ignore
+      }
+      throw new Error(`Impossibile collegarsi al canale vocale (${worker.client.user.tag}): ${err.message}`);
     }
-  }
 
-  return {
-    alreadyActive: false,
-    channelName: voiceChannelName,
-    workerTag: session.workerTag,
-    workerId: session.workerId,
-    sttProvider: getActiveSttProvider(config),
-    wakeword: config.voiceWakeword,
-    ttsVoice: getSessionVoice(session),
-  };
+    const player = createAudioPlayer();
+    connection.subscribe(player);
+
+    const session = {
+      voiceChannelId,
+      voiceChannelName,
+      guildId,
+      workerId: worker.id,
+      workerUserId: worker.client.user?.id ?? null,
+      workerTag: worker.client.user.tag,
+      guild: workerGuild,
+      textChannel,
+      connection,
+      player,
+      db,
+      config,
+      sessionKey: `voice:${voiceChannelId}`,
+      activeUsers: new Set(),
+      followUpUntil: new Map(),
+      pendingFollowUp: new Map(),
+      lastHandledAt: new Map(),
+      audioTriggerHits: new Map(),
+      stealthUntil: 0,
+      intercomReturn: null,
+      pendingQuiz: null,
+      recentTranscripts: [],
+      briefing: null,
+      arbiter: null,
+      panicHits: new Map(),
+      lastPanicAlertAt: 0,
+      pendingPanicSos: null,
+      lastHumanSpeechAt: 0,
+      ttsQueue: [],
+      speakingNow: false,
+      speechEpoch: 0,
+      currentResource: null,
+      destroyed: false,
+      intentionalLeave: false,
+      reconnecting: false,
+      missingVoiceTicks: 0,
+      warnedNoStt: false,
+      joinedAt: Date.now(),
+      lastActivity: null,
+    };
+
+    player.on('error', (err) => {
+      console.warn(`[voice:${voiceChannelName}] ⚠️ Errore AudioPlayer:`, err.message);
+    });
+
+    connection.on('error', (err) => {
+      console.warn(`[voice:${voiceChannelName}] ⚠️ Errore VoiceConnection:`, err.message);
+    });
+
+    connection.on(VoiceConnectionStatus.Disconnected, async () => {
+      if (session.destroyed || session.intentionalLeave || session.reconnecting) return;
+      session.reconnecting = true;
+      console.log(`[voice:${voiceChannelName}] 🔄 Disconnessione temporanea rilevata, provo a riconnettermi...`);
+      try {
+        await Promise.race([
+          entersState(connection, VoiceConnectionStatus.Signalling, 5_000),
+          entersState(connection, VoiceConnectionStatus.Connecting, 5_000),
+          entersState(connection, VoiceConnectionStatus.Ready, 5_000),
+        ]);
+        if (connection.state.status !== VoiceConnectionStatus.Ready) {
+          await entersState(connection, VoiceConnectionStatus.Ready, 8_000);
+        }
+        session.missingVoiceTicks = 0;
+        console.log(`[voice:${voiceChannelName}] ✅ Riconnessione vocale riuscita!`);
+        session.reconnecting = false;
+        return;
+      } catch {
+        // Stage 2: explicit rejoin attempt before giving up
+      }
+
+      if (session.destroyed || session.intentionalLeave || connection.state.status === VoiceConnectionStatus.Destroyed) {
+        session.reconnecting = false;
+        return;
+      }
+
+      try {
+        connection.rejoin();
+        await entersState(connection, VoiceConnectionStatus.Ready, 8_000);
+        session.missingVoiceTicks = 0;
+        console.log(`[voice:${voiceChannelName}] ✅ Rejoin vocale riuscito!`);
+        session.reconnecting = false;
+      } catch {
+        session.reconnecting = false;
+        if (!session.destroyed && !session.intentionalLeave) {
+          destroySession(voiceChannelId, { unexpected: true, reason: 'disconnect_timeout' });
+        }
+      }
+    });
+
+    connection.on(VoiceConnectionStatus.Destroyed, () => {
+      if (!session.destroyed) {
+        destroySession(voiceChannelId, { unexpected: !session.intentionalLeave, reason: 'connection_destroyed' });
+      }
+    });
+
+    sessions.set(voiceChannelId, session);
+    attachReceiverListener(session);
+    warmUpLocalStt(config);
+
+    const settings = db.getGuildSettings(guildId);
+    const style = getStyle(settings.style);
+    if (!silentJoin && settings.join_greeting === 1) {
+      const channelObj = workerGuild.channels.cache.get(voiceChannelId);
+      const humanIds = channelObj?.members
+        ? [...channelObj.members.values()].filter((m) => !m?.user?.bot).map((m) => m.id)
+        : [];
+      const seenMap = db.getVoiceSeenUsers(guildId, humanIds);
+      const lastPhrase = lastGreetingByGuild.get(guildId) ?? null;
+      const greeting = pickJoinGreeting({
+        styleName: style.id,
+        humanIds,
+        seenMap,
+        lastPhrase,
+      });
+
+      if (greeting) {
+        lastGreetingByGuild.set(guildId, greeting);
+        db.markVoiceUsersGreeted(guildId, humanIds);
+        console.log(`[voice:${voiceChannelName}] 💬 Saluto ingresso (${humanIds.length} presenti): "${greeting}"`);
+        enqueueSpeech(session, greeting);
+      } else {
+        console.log(`[voice:${voiceChannelName}] 🤫 Ingresso silenzioso (utenti già salutati negli ultimi 2 minuti).`);
+      }
+    }
+
+    return {
+      alreadyActive: false,
+      channelName: voiceChannelName,
+      workerTag: session.workerTag,
+      workerId: session.workerId,
+      sttProvider: getActiveSttProvider(config),
+      wakeword: config.voiceWakeword,
+      ttsVoice: getSessionVoice(session),
+    };
+  } finally {
+    reservedWorkerKeys.delete(reserveKey);
+    joiningChannelIds.delete(voiceChannelId);
+  }
 }
 
 function destroySession(voiceChannelId, { unexpected = false, reason = 'manual' } = {}) {
@@ -1081,16 +1138,19 @@ function destroySession(voiceChannelId, { unexpected = false, reason = 'manual' 
   session.reconnecting = false;
   session.speechEpoch += 1;
   session.ttsQueue.length = 0;
+  sessions.delete(voiceChannelId);
+  clearChannelSession(session.sessionKey);
   try {
     session.currentResource?.metadata?.kill?.();
     session.currentResource = null;
     session.player.stop(true);
-    session.connection.destroy();
+    const sharedByOther = [...sessions.values()].some((s) => !s.destroyed && s.connection === session.connection);
+    if (!sharedByOther) {
+      session.connection.destroy();
+    }
   } catch {
     // Already destroyed
   }
-  sessions.delete(voiceChannelId);
-  clearChannelSession(session.sessionKey);
 
   if (unexpected && typeof unexpectedDisconnectHandler === 'function') {
     queueMicrotask(() => {

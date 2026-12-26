@@ -10,7 +10,7 @@ import {
 
 const JOIN_DEBOUNCE_MS = 1_500;
 const LEAVE_GRACE_MS = 15_000;
-const WATCHDOG_INTERVAL_MS = 20_000;
+const WATCHDOG_INTERVAL_MS = 15_000;
 const REJOIN_DELAY_MS = 2_500;
 
 export function countHumanMembers(channel, { extraBotIds = null } = {}) {
@@ -252,17 +252,30 @@ export function initAutoVoiceManager(primaryClient, db, config) {
         .sort((a, b) => countHumanMembers(b, { extraBotIds }) - countHumanMembers(a, { extraBotIds }))
         .slice(0, maxChannels);
 
-      for (const ch of occupied) {
-        scheduleAutoJoin(ch, { silentJoin });
-      }
+      const currentStatus = getGuildVoiceStatuses(guild.id);
+      const currentActiveIds = new Set(currentStatus.sessions.map((s) => s.channelId));
+      const waitingOccupied = occupied.filter((ch) => !currentActiveIds.has(ch.id));
 
-      const status = getGuildVoiceStatuses(guild.id);
-      for (const s of status.sessions) {
+      for (const s of currentStatus.sessions) {
         const ch = guild.channels.cache.get(s.channelId);
         if (!ch || countHumanMembers(ch, { extraBotIds }) === 0) {
-          if (ch) scheduleAutoLeave(ch);
+          if (waitingOccupied.length > 0 && currentStatus.freeWorkers === 0) {
+            const res = leaveVoiceChannel({ guildId: guild.id, voiceChannelId: s.channelId });
+            if (res.ok) {
+              console.log(`[auto-voice] 🔁 Liberato worker da "${res.channelName}" (vuoto) per canale occupato.`);
+            }
+          } else if (ch) {
+            scheduleAutoLeave(ch);
+          }
         }
       }
+
+      const freshActiveIds = new Set(getGuildVoiceStatuses(guild.id).sessions.map((s) => s.channelId));
+      const unserved = occupied.filter((ch) => !freshActiveIds.has(ch.id));
+      unserved.forEach((ch, idx) => {
+        const baseDelay = silentJoin ? 400 : JOIN_DEBOUNCE_MS;
+        scheduleAutoJoin(ch, { silentJoin, delayMs: baseDelay + idx * 450 });
+      });
     }
   }
 

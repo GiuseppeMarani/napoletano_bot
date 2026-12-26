@@ -12,6 +12,7 @@ import { buildWhisperPrompt, computePcmRms, getActiveSttProvider, isNoiseTranscr
 import { DEFAULT_TTS_VOICE, ITALIAN_VOICES, splitTtsChunks } from '../src/services/ttsService.js';
 import { clearChannelSession, getChannelContext, recordChannelTurn } from '../src/services/channelSessionStore.js';
 import { countHumanMembers, shouldAutoJoinChannel } from '../src/services/voiceAutoManager.js';
+import { pickFreeWorker } from '../src/services/voiceService.js';
 import { FIRST_TIME_GREETINGS, pickJoinGreeting, RECENT_GREET_COOLDOWN_MS, RETURNING_GREETINGS } from '../src/services/voiceGreetings.js';
 import { findBestMember, findBestVoiceChannel, findRelativeVoiceChannel, scoreFuzzyMatch } from '../src/services/discordFuzzy.js';
 import { executeVoiceAction, formatAnnouncementSpeech, getVoiceActionRetryHint, isClanLeader, normalizeVoiceCommand, parseVoiceAction, looksLikeVoiceAction, transformMessageForRecipient } from '../src/services/voiceActions.js';
@@ -519,6 +520,28 @@ test('voiceAutoManager: joins with >=1 human up to 4 channels, skips AFK/bots/St
     },
   };
   assert.equal(countHumanMembers(staleChannel, { extraBotIds: new Set(['worker2']) }), 2);
+
+  // Atomic worker reservation prevents concurrent joins from colliding on worker-0
+  const workers = [
+    { id: 'worker-0' },
+    { id: 'worker-1' },
+    { id: 'worker-2' },
+    { id: 'worker-3' },
+  ];
+  const reserved = new Set();
+  const picked = [];
+  for (let i = 0; i < 4; i++) {
+    const w = pickFreeWorker(workers, [], reserved, 'g1');
+    assert.ok(w);
+    picked.push(w.id);
+    reserved.add(`g1:${w.id}`);
+  }
+  assert.deepEqual(picked, ['worker-0', 'worker-1', 'worker-2', 'worker-3']);
+  assert.equal(pickFreeWorker(workers, [], reserved, 'g1'), null);
+
+  // Releasing worker-1 makes it immediately available again (first free)
+  reserved.delete('g1:worker-1');
+  assert.equal(pickFreeWorker(workers, [], reserved, 'g1')?.id, 'worker-1');
 });
 
 test('voiceGreetings and voice_seen_users avoid repeating wakeword intro and respect cooldown', () => {
